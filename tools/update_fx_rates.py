@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import io
 import sys
+import urllib.error
 import urllib.request
 from datetime import date, timedelta
 from pathlib import Path
@@ -21,8 +22,13 @@ URL = "https://data.norges-bank.no/api/data/EXR/B.{cur}.NOK.SP?format=csv&startP
 
 
 def fetch(currency: str, start: date, end: date) -> dict[str, str]:
-    with urllib.request.urlopen(URL.format(cur=currency, start=start, end=end), timeout=60) as response:
-        rows = list(csv.reader(io.StringIO(response.read().decode("utf-8")), delimiter=";"))
+    try:
+        with urllib.request.urlopen(URL.format(cur=currency, start=start, end=end), timeout=60) as response:
+            rows = list(csv.reader(io.StringIO(response.read().decode("utf-8")), delimiter=";"))
+    except urllib.error.HTTPError as error:
+        if error.code == 404:  # Norges Bank answers 404 "No data" when the range holds no business day (a weekend, a holiday)
+            return {}
+        raise
     header = rows[0]
     d, v = header.index("TIME_PERIOD"), header.index("OBS_VALUE")
     return {r[d]: r[v] for r in rows[1:] if r[v] not in ("", "NA")}
@@ -36,6 +42,9 @@ def main() -> int:
         return 0
     usd, eur = fetch("USD", start, end), fetch("EUR", start, end)
     days = sorted(set(usd) & set(eur))
+    if not days:
+        print("nothing to add (no business day published since the last row)")
+        return 0
     with FILE.open("a", encoding="utf-8") as handle:
         for day in days:
             handle.write(f"{day},{usd[day]},{eur[day]}\n")
