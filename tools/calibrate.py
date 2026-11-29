@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
 from norfingen.generators import depreciation, pension  # noqa: E402
+from norfingen.generators.credit_note import credit_note_for  # noqa: E402
 from norfingen.generators.day_events import operating_vouchers_dated, orders_dated, supplier_invoices_dated  # noqa: E402
 from norfingen.generators.salary_generator import generate_monthly_salary  # noqa: E402
 from norfingen.generators.supplier_invoice_generator import build_voucher_for_invoice  # noqa: E402
@@ -52,6 +53,10 @@ def yearly_pl(cutoff: date) -> dict[int, dict[str, float]]:
             net = round(sum(l.amountExcludingVatCurrency for l in order.orderLines), 2)
             rows[y]["revenue"] += net
             monthly_revenue[(y, day.month)] += net
+            note = credit_note_for(order)  # round 4, step 4a: a credit note reduces the revenue of the year it is dated in
+            if note is not None and note.credit_date <= cutoff:
+                rows[note.credit_date.year]["revenue"] -= note.net_amount
+                monthly_revenue[(note.credit_date.year, note.credit_date.month)] -= note.net_amount
             write_off = build_write_off_voucher(order)
             if write_off is not None and write_off.date <= cutoff:
                 rows[write_off.date.year]["opex"] += write_off.postings[0].amount  # 7830, net

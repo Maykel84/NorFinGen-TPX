@@ -44,7 +44,9 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.payment_schedule import OVERDUE_INTENT_DELAY_DAYS, Instalment, payment_schedule
 from norfingen.generators.sales_voucher import order_gross_amount
+from norfingen.generators.write_off import estate_claim_amount, estate_dividend_date
 from norfingen.generators.salary_generator import ACCOUNT_FORSKUDDSTREKK, ACCOUNT_SKYLDIG_AGA, ACCOUNT_SKYLDIG_LONN
 from norfingen.generators.vat_settlement import build_vat_payment
 from norfingen.generators.voucher import Posting, Voucher, VoucherType, acct, assert_voucher_valid
@@ -61,13 +63,14 @@ from norfingen.seed.workdays import next_working_day
 ACCOUNT_BANK = 1910  # Bankinnskudd, driftskonto
 ACCOUNT_KUNDEFORDRINGER = 1500
 ACCOUNT_LEVERANDORGJELD = 2400
+ACCOUNT_LATE_INTEREST = 8050  # Annen renteinntekt: default interest paid by a customer who pays late (round 4, step 4a)
 # Phase 1: the payroll liabilities have their own NS 4102 accounts (2930/2600/2770), defined once in
 # salary_generator, so the voucher that books the liability and the one that pays it cannot disagree.
 # The feriepenger liability (2940) is deliberately NOT here: it is not paid with the payroll.
 ACCOUNT_SKYLDIG_SKATTETREKK = ACCOUNT_FORSKUDDSTREKK
 PAYROLL_LIABILITY_ACCOUNTS = (ACCOUNT_SKYLDIG_LONN, ACCOUNT_FORSKUDDSTREKK, ACCOUNT_SKYLDIG_AGA)
 
-OVERDUE_PAYMENT_DELAY_DAYS = 90  # OVERDUE pays payment_terms + 90 days, not on time
+OVERDUE_PAYMENT_DELAY_DAYS = OVERDUE_INTENT_DELAY_DAYS  # OVERDUE pays payment_terms + 90 days, not on time
 
 
 def _order_gross_amount(order: Order) -> float:
@@ -79,38 +82,32 @@ def _order_gross_amount(order: Order) -> float:
     return order_gross_amount(order)
 
 
-def _incoming_payment_date(order: Order, payment_terms: int) -> Optional[date]:
-    """None if WRITTEN_OFF — bad debt, never paid. OVERDUE pays with a delay
-    of OVERDUE_PAYMENT_DELAY_DAYS relative to the normal due date.
+def _incoming_payment_date(order: Order, payment_terms: Optional[int] = None) -> Optional[date]:
+    """The date of the FIRST customer payment of the invoice, None if there is none (WRITTEN_OFF, or a credit note cancelled
+    the invoice). The whole schedule - credit note, lateness, instalments, interest - is generators/payment_schedule.py
+    (round 4, step 4a); `payment_terms` is kept for the callers that still pass it, the order's own invoicesDueIn rules.
 
-    The bank books on working days only: a due date falling on Saturday or
-    Sunday is booked on the following Monday. (Before phase 0.5a such payments
-    were never generated at all - the daily loop only visited working days and
-    matched on the exact date - which silently dropped 525 invoices, 74.3 mln
-    NOK gross.)"""
-    if order.status == OrderStatus.WRITTEN_OFF:
-        return None
-    base = order.invoiceDate + timedelta(days=payment_terms)
-    if order.status == OrderStatus.OVERDUE:
-        base = base + timedelta(days=OVERDUE_PAYMENT_DELAY_DAYS)
-    return next_working_day(base)
+    The bank books on working days only: a due date falling on Saturday or Sunday is booked on the following Monday.
+    (Before phase 0.5a such payments were never generated at all - the daily loop only visited working days and matched
+    on the exact date - which silently dropped 525 invoices, 74.3 mln NOK gross.)"""
+    schedule = payment_schedule(order)
+    return schedule[0].date if schedule else None
 
 
-def build_incoming_payment(order: Order, payment_terms: int) -> Optional[tuple[BankTransaction, Voucher]]:
-    """A customer pays a sales invoice (Order) — a bank account inflow.
-    date = order.invoiceDate + payment_terms days (net 14/30/45 per
-    customer, see roster.CustomerSeed.payment_terms), adjusted for
-    Order.status (see _incoming_payment_date). Returns None for
-    WRITTEN_OFF — no payment."""
-    assert order.invoiceDate is not None, "An Order without invoiceDate does not generate a payment"
-    payment_date = _incoming_payment_date(order, payment_terms)
-    if payment_date is None:
-        return None
-    amount = _order_gross_amount(order)
+def build_instalment_payment(order: Order, instalment: Instalment) -> tuple[BankTransaction, Voucher]:
+    """One customer payment (one instalment of the schedule) - a bank account inflow.
 
+        Dr 1910 Bankinnskudd             principal + interest
+        Cr 1500 Kundefordringer          principal            (customer dimension)
+        Cr 8050 Annen renteinntekt       interest             (only when the customer paid 15+ days late)
+
+    bank_transactions.amount is the whole receipt, interest_amount the default-interest part of it."""
+    payment_date = instalment.date
+    total = instalment.amount
     transaction = BankTransaction(
         date=payment_date,
-        amount=amount,
+        amount=total,
+        interest_amount=instalment.interest,
         transaction_type=BankTransactionType.INCOMING,
         description=f"Innbetaling faktura K{order.customer.id:02d} — {order.invoiceDate.isoformat()}",
         customer_id=order.customer.id,
@@ -118,14 +115,53 @@ def build_incoming_payment(order: Order, payment_terms: int) -> Optional[tuple[B
         account_from=ACCOUNT_KUNDEFORDRINGER,
         account_to=ACCOUNT_BANK,
     )
-
+    postings = [
+        Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=total, customer=order.customer),
+        Posting(date=payment_date, account=acct(ACCOUNT_KUNDEFORDRINGER), amount=-instalment.principal, customer=order.customer),
+    ]
+    if instalment.interest:
+        postings.append(Posting(date=payment_date, account=acct(ACCOUNT_LATE_INTEREST), amount=-instalment.interest, customer=order.customer))
     voucher = Voucher(
         date=payment_date,
         description=f"Innbetaling — faktura K{order.customer.id:02d} {order.invoiceDate.isoformat()}",
         voucherType=VoucherType.BANK,
+        postings=postings,
+    )
+    assert_voucher_valid(voucher)
+    return transaction, voucher
+
+
+def build_incoming_payment(order: Order, payment_terms: Optional[int] = None) -> Optional[tuple[BankTransaction, Voucher]]:
+    """The first (usually the only) customer payment of an Order, or None when it has none (WRITTEN_OFF, fully credited).
+    A kept entry point of the single-payment era; the pipeline pays every instalment via build_instalment_payment."""
+    assert order.invoiceDate is not None, "An Order without invoiceDate does not generate a payment"
+    schedule = payment_schedule(order)
+    return build_instalment_payment(order, schedule[0]) if schedule else None
+
+
+def build_estate_dividend(order: Order) -> tuple[BankTransaction, Voucher]:
+    """The bankruptcy estate pays its dividend on the claim the company lodged (round 4, step 4a): Dr 1910 / Cr 1500, the claim that
+    stayed on the receivable when the invoice was written off (write_off.estate_claim_amount)."""
+    claim = estate_claim_amount(order)
+    payment_date = estate_dividend_date(order)
+    assert claim > 0 and payment_date is not None, "build_estate_dividend: the order has no claim in an estate"
+    transaction = BankTransaction(
+        date=payment_date,
+        amount=claim,
+        transaction_type=BankTransactionType.INCOMING,
+        description=f"Utbytte konkursbo K{order.customer.id:02d} — {order.invoiceDate.isoformat()}",
+        customer_id=order.customer.id,
+        order_id=order.id,
+        account_from=ACCOUNT_KUNDEFORDRINGER,
+        account_to=ACCOUNT_BANK,
+    )
+    voucher = Voucher(
+        date=payment_date,
+        description=f"Utbytte konkursbo — faktura K{order.customer.id:02d} {order.invoiceDate.isoformat()}",
+        voucherType=VoucherType.BANK,
         postings=[
-            Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=amount, customer=order.customer),
-            Posting(date=payment_date, account=acct(ACCOUNT_KUNDEFORDRINGER), amount=-amount, customer=order.customer),
+            Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=claim, customer=order.customer),
+            Posting(date=payment_date, account=acct(ACCOUNT_KUNDEFORDRINGER), amount=-claim, customer=order.customer),
         ],
     )
     assert_voucher_valid(voucher)
@@ -140,6 +176,7 @@ def generate_daily_bank_transactions(
     supplier_invoices: list[SupplierInvoice],
     cogs_payables: list[CogsPayable] = (),
     vat_settlements: list[VatSettlement] = (),
+    estate_claims: list[Order] = (),
 ) -> list[tuple[BankTransaction, Voucher]]:
     """Generates bank payments falling exactly on a given day — matches
     among the `orders`/`supplier_invoices` from previous months (payment
@@ -159,12 +196,9 @@ def generate_daily_bank_transactions(
     results: list[tuple[BankTransaction, Voucher]] = []
 
     for order in orders:
-        customer = customer_by_id(order.customer.id)
-        payment_date = _incoming_payment_date(order, customer.payment_terms)
-        if payment_date == today:
-            payment = build_incoming_payment(order, customer.payment_terms)
-            if payment is not None:
-                results.append(payment)
+        for instalment in payment_schedule(order):
+            if instalment.date == today:
+                results.append(build_instalment_payment(order, instalment))
 
     for invoice in supplier_invoices:
         if invoice.paymentDueDate is not None and next_working_day(invoice.paymentDueDate) == today:
@@ -180,6 +214,11 @@ def generate_daily_bank_transactions(
     for settlement in vat_settlements:
         if settlement.payment_date == today and settlement.balance != 0:
             results.append(build_vat_payment(settlement))
+
+    # Round 4, step 4a: the dividend of a bankruptcy estate on a written-off invoice whose claim was lodged in the estate.
+    for order in estate_claims:
+        if estate_dividend_date(order) == today:
+            results.append(build_estate_dividend(order))
 
     return results
 

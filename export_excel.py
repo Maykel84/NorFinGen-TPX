@@ -43,7 +43,7 @@ def format_decimal_columns(ws, columns):
         for cell in ws[letter][1:]:
             cell.number_format = "0.00"
     # Identifiers are whole numbers (NULL = an empty cell): shown as 7, never 7.0, whatever a BI tool decides to do with blanks.
-    for name in ("customer_id", "supplier_id", "voucher_number"):
+    for name in ("customer_id", "supplier_id", "voucher_number", "credit_note_id", "payment_id"):
         if name in columns:
             letter = openpyxl.utils.get_column_letter(list(columns).index(name) + 1)
             for cell in ws[letter][1:]:

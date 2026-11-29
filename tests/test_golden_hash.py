@@ -34,12 +34,12 @@ GOLDEN = {
     # cogs_payable_amounts (now hashed on the net column).
     # Re-pinned in round 2, point 3 (COGS split over 3 suppliers per account: 91 months x 2 accounts x 3 = 546 accrual vouchers):
     # these five moved BY DESIGN; what must NOT move is pinned above them: cogs_month_net_totals and opex_non_cogs.
-    "opex_net_amounts": (897, "c61acc2030452f32"),  # was (469, 07558a544853af26)
-    "opex_amounts": (897, "835eabfee6f4c24f"),  # was (469, cd0b0cd25ef42c79) before the split
-    "opex_vouchers": (897, "f21f3eeeb33f2036"),  # was (469, 9295494bec49bbe1) before the split
+    "opex_net_amounts": (897, "9bae6f490cc285d3"),  # round 4, step 4a: COGS volume discount 0.975 in 2020-22 (was c61acc2030452f32);  # was (469, 07558a544853af26)
+    "opex_amounts": (897, "e6ae6d43602cf98b"),  # step 4a (was 835eabfee6f4c24f);  # was (469, cd0b0cd25ef42c79) before the split
+    "opex_vouchers": (897, "4fbe66b0c22ce89a"),  # step 4a (was f21f3eeeb33f2036);  # was (469, 9295494bec49bbe1) before the split
     # Round 2, point 3 (COGS split between several suppliers). Computed on the code BEFORE the split and never changed since:
     # the TOTAL net COGS per month and account (91 months x 2 accounts) and every operating-cost voucher that is not a COGS accrual.
-    "cogs_month_net_totals": (182, "9dfd3138eb89540b"),
+    "cogs_month_net_totals": (182, "9f577f455b638004"),  # step 4a (was 9dfd3138eb89540b), the discount scales the monthly COGS
     "opex_non_cogs": (351, "3da016d63f4abef4"),
     # Round 4, step 3 (2026-11-25, decision D1) re-pinned on purpose, in one go: the COGS volume discount, the extra operating costs
     # (opex_extras: 6410 / 6700 / 7320 / 6600 cash purchases, 64 more vouchers), the usage variability of S01-S03 (orders, sales vouchers,
@@ -49,14 +49,18 @@ GOLDEN = {
     # gross pay) and 92 monthly depreciation vouchers from the capitalised L05 invoices (60 months straight line, last working day).
     "otp_vouchers": (93, "e42f1cbaef8ec0fe"),
     "depreciation_vouchers": (92, "57968d02a477743f"),
-    "cogs_payable_amounts": (546, "56405ec36d3544a3"),  # no dates; was (182, 5488bc97aba376c9) before the split
+    "cogs_payable_amounts": (546, "556f53598189cb72"),  # step 4a (was 56405ec36d3544a3);  # no dates; was (182, 5488bc97aba376c9) before the split
     # Phase 3: the sales voucher of every invoice (Dr 1500 / Cr 3000 / Cr 2700). Same count as the orders, and the
     # revenue it books equals the 209 030 662 of the regression rule (to the cent: the exact figure is 661.93).
     # (Pinned after pg_round2 was corrected to the psycopg2 literal path: the first value, 47c32992810ab004, had 137
     # gross amounts one cent off the stored ones. Revenue - the net side - was already right and did not move.)
     # Phase 4: one payable per COGS accrual (4291 / 4292): 182 over 91 months, due 30 days after the accrual. The opex /
     # salary / sales hashes above did not move: the payables are new, no existing amount changed.
-    "cogs_payables": (546, "134ea2f9676c1dc9"),  # was (182, a9624a0e7f05d59e) before the split;  # gross since phase 2; dates: accrual at month end, due = last working day of the NEXT month (round 2, point 1; was 827a4e89c6a70989 with due +30 days). Amounts hash above is unchanged.
+    "cogs_payables": (546, "ea5d24546bf5945c"),  # step 4a (was 134ea2f9676c1dc9);  # was (182, a9624a0e7f05d59e) before the split;  # gross since phase 2; dates: accrual at month end, due = last working day of the NEXT month (round 2, point 1; was 827a4e89c6a70989 with due +30 days). Amounts hash above is unchanged.
+    # Round 4, step 4a (new, frozen): the decisions about credit notes, payment schedules (lateness, instalments, interest) and bankruptcy claims.
+    "credit_notes": (31, "1e7a66eeeda01956"),
+    "payment_schedules": (1853, "9ffd6584ccc39ec5"),
+    "estate_claims": (2, "c4e659f0622a0df1"),
     "sales_vouchers": (1853, "857749653687aeb2"),
     "revenue_in_gl": 209_036_182.96,
     # With the phase-1 accounts mapped back to the old ones this is the hash frozen BEFORE phase 1 (see

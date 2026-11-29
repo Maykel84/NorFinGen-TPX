@@ -69,7 +69,10 @@ def test_sales_invoice_export_flags_the_deliberate_test_traps():
     view_sql = view_sql[view_sql.index("CREATE OR REPLACE VIEW v_invoice_status"):]
     view_sql = view_sql[:view_sql.index("v_headcount_monthly counts")]
     assert "bank_transactions" in view_sql                               # paid_date comes from the real payment
-    assert "LEFT JOIN bank_transactions" in view_sql                     # an unpaid invoice must not vanish
+    # an unpaid invoice must not vanish: the view starts from orders and takes every amount from scalar sub-queries (round 4,
+    # step 4a: credit notes and instalments), so there is no join that could drop a row
+    assert "FROM orders o\nCROSS JOIN LATERAL" in view_sql
+    assert "JOIN bank_transactions" not in view_sql.replace("FROM bank_transactions b", "")
     # the REST API copy lists exactly the columns of the local query
     for column in _COLUMNS["Faktury_sprzedazy"]:
         assert column in QUERIES["Faktury_sprzedazy"], column

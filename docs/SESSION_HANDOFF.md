@@ -1597,3 +1597,35 @@ Podatek: 2021 178 tys., 2022 267, 2023 53, 2024 44, 2025 424 (strata 2019 pokryw
 Nierozstrzygniete / pominiete: odejscia pracownikow, okres wypowiedzenia, nadgodziny (z pierwotnej specyfikacji kroku 3); dywidenda z kroku 2.
 Nastepne: krok 4 (brud na poziomie dokumentow: realne zdarzenia biznesowe w `clean`, defekty w `dirty`), potem 5 (waluty), 6 (wymiary). PRZED krokiem 4: jedna regeneracja produkcji dla krokow 2+3.
 
+
+## 2026-11-29 - runda 4, KROK 4a: noty kredytowe, raty, opoznienia, odsetki, roszczenia w masie (KOD GOTOWY LOKALNIE, PRODUKCJA NIETKNIETA)
+
+Decyzje (2026-11-29): krok 4 podzielony na 4a (profil `clean`, zdarzenia biznesowe, DO PRODUKCJI) i 4b (profil `dirty`: duplikaty, bledne ksiegowania, niezbilansowane
+vouchery, brudne dane wzorcowe + `dq_ground_truth`, TYLKO lokalna baza + plik eksportu, nie produkcja ani API); krzywa marzy D1 utrzymana (rabat COGS dostrojony).
+
+Stan: 651 testow zielonych (z baza lokalna: `NORFINGEN_TEST_PG_URL`), lokalna regeneracja do 2026-11-27, `tools/verify.py` 42/42, `tests/verify_regeneration.py` 38/38,
+fingerprint `.local/fp_r4_4a.txt`. NIE wdrozone na produkcje (potrzebna regeneracja produkcji po zgodzie uzytkownika: backup, daily.yml wylaczony, klapa + zasilacz + `caffeinate`).
+
+Co jest w kodzie:
+- **Noty kredytowe** `generators/credit_note.py` (czysta funkcja faktury, seed `credit-note-{klient}-{data}`): 1,7 % faktur nie-WRITTEN_OFF, 35 % pelne, reszta 10-60 % netto; data = 5 dni po fakturze
+  do dnia przed terminem (dzien roboczy); voucher `CREDIT_NOTE` Dr 3000 / Dr 2700 / Cr 1500; tabela `credit_notes` (UNIQUE order_id). Przychod w GL i w `PL_miesiecznie` jest NETTO po notach
+  (w miesiacu daty noty), `v_pl_monthly` ma doklejona kolumne `credit_notes`. Krok 1b w `run_daily.process_day` (przed platnosciami i rozliczeniem VAT).
+- **Harmonogram platnosci** `generators/payment_schedule.py` (czysta funkcja faktury): nota zmniejsza naleznosc, pelna anuluje; 15 % klientow to chroniczni maruderzy (30 % faktur po terminie), reszta 4 %;
+  opoznienie 1-45 dni (srednio 8-9); ok. 4 % faktur w 2 ratach (30-70 %, reszta po 7-21 dniach); platnosc 15+ dni po terminie niesie odsetki za opoznienie (tabela stop `DEFAULT_INTEREST_RATE_BY_YEAR`,
+  ZAOKRAGLONE przyblizenie) na koncie **8050** (nowy typ konta FINANCIAL_INCOME, ponizej EBIT). Intencja OVERDUE (90 dni) bez zmian i bez rat. `bank_transactions.interest_amount`; faktura moze miec kilka wierszy INCOMING.
+- **Roszczenia w masie** `generators/write_off.py`: 40 % odpisow (kandydaci WRITTEN_OFF) zglasza roszczenie: odpis tylko na czesc stracona (5-25 % brutto zostaje na 1500), dywidenda masy 6-12 miesiecy pozniej
+  (`build_estate_dividend`, `repository.get_estate_claim_orders`). W historii: 2 z 9 odpisow (zam. 103 i 288).
+- **`v_invoice_status`** przepisany: kwoty na fakture (`gross_amount`, `credited_amount`, `paid_amount`, `interest_amount`, `written_off_amount`, `open_amount` = udzial faktury w 1500), nowy status `CREDITED`,
+  `PAID` = nic nie zostaje (data ostatniej raty), `is_partially_paid`, `first_payment_date`. Nowe arkusze `Noty_kredytowe`, `Platnosci_klientow`; `Faktury_sprzedazy` ma 6 nowych kolumn na koncu (tez w API).
+- **Testy**: nowe T30 (noty), T31 (wplaty), T32 (opoznienia 10-15 %, srednio 5-10 dni), T33 (odsetki), T34 (roszczenia); przepisane T3-T5, T19, T20, T22; golden: nowe skladowe `credit_notes`, `payment_schedules`,
+  `estate_claims`, przepiete opex/cogs (rabat); `tests/test_round4_step4a_documents.py` (22); FakeStore w `test_catch_up.py` zna noty i dywidendy.
+- **Marza**: noty zabieraja ok. 1 % przychodu, wiec `cogs_volume_discount` dostal 0.975 w 2020-22 i lekko nizsze 2023-26 (0.90 / 0.826 / 0.735 / 0.699; mnoznik nigdy nie rosnie). EBIT % 2019..2026 =
+  -37,8 / 10,6 / 9,6 / 6,4 / 1,1 / 0,7 / 4,9 / 6,7 (cel -35 / 11 / 9,5 / 6 / 1,3 / 1,0 / 4,5 / 6,5), srednia 3,64 %. 2019 (rok startowy) zostal ok. 2,6 pkt nizej; swiadomie nie dostrajany.
+  Podatek wg lat 2021 127 tys., 2022 300, 2023 64, 2024 42, 2025 436. Minimum salda banku bez zmian (832 794, 2019-10).
+- Wynik lokalny (2026-11-27): faktury PAID 1875, OPEN 51, OVERDUE 10, WRITTEN_OFF 8, CREDITED 11; 32 noty (2,2 mln netto), 72 faktury w ratach, 75 wplat z odsetkami (163 tys.), po terminie 11-12 % (srednio 8,6 dnia).
+
+Ryzyka / do wiedzy: (1) PO REGENERACJI PRODUKCJI numery voucherow znow sie przesuna (noty, odsetki wstawione w historie): dashboard i wszystko co trzyma `voucher_number` do sprawdzenia; (2) dashboard liczy
+"nalezne" z `v_invoice_status`: dla faktur oplaconych czesciowo kwota otwarta to `open_amount`, nie brutto; nowy status `CREDITED` (sumy statusow nie daja juz liczby faktur z samych 4 statusow);
+(3) przychod w `PL_miesiecznie` jest teraz netto po notach, wiec nie rowna sie juz `SUM(order_lines)` (roznica = kolumna `credit_notes`); (4) tabela stop odsetek jest przyblizeniem; (5) nie zrobione: nota
+PO platnosci (zwrot/saldo na koncie klienta), opłaty za upomnienie, odsetki od salda przy fakturze rozliczonej notą.
+Nastepne: regeneracja produkcji dla 4a (po zgodzie), potem 4b (dirty, lokalnie), 5 (waluty), 6 (wymiary).

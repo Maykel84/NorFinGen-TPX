@@ -105,10 +105,11 @@ def test_no_other_years_affected():
     run_backfill(start_date=DEFAULT_START_DATE, end_date=date(2022, 12, 31), persist_fn=collect)
 
     # Runda 4, krok 3 (rekalibracja D1): koszty z kolcami (opex_extras), zmienność użycia S01-S03 i indywidualne podwyżki zmieniły marże
-    # lat 2019-2022 (przedtem -0.3340 / 0.1778 / 0.1647 / 0.1021). Roczny PRZYCHÓD się nie zmienił (zmienność jest zerowa w skali roku).
-    expected_margins = {2019: -0.3384, 2020: 0.1316, 2021: 0.1338, 2022: 0.0953}
-    for year, expected in expected_margins.items():
-        r = revenue[year]
-        total_cost = payroll.get(year, 0.0) + opex.get(year, 0.0) + cogs.get(year, 0.0)
-        margin = (r - total_cost) / r
-        assert abs(margin - expected) < 0.001, f"{year}: margin={margin:.4f}, oczekiwano {expected:.4f}"
+    # lat 2019-2022 (przedtem -0.3340 / 0.1778 / 0.1647 / 0.1021). Runda 4, krok 4a: noty kredytowe zabierają ok. 1 % przychodu, więc rabat wolumenowy COGS
+    # dostał poprawkę 0.975 w latach 2020-22 (przedtem 1.0): 0.1316 / 0.1338 / 0.0953 -> 0.1392 / 0.1414 / 0.1031 (marża tu liczona od przychodu BRUTTO, bez not).
+    # Roczny PRZYCHÓD się nie zmienił (zmienność jest zerowa w skali roku).
+    expected_margins = {2019: -0.3384, 2020: 0.1392, 2021: 0.1414, 2022: 0.1031}
+    actual = {year: (revenue[year] - payroll.get(year, 0.0) - opex.get(year, 0.0) - cogs.get(year, 0.0)) / revenue[year]
+              for year in expected_margins}
+    wrong = {y: f"{actual[y]:.4f} (oczekiwano {expected_margins[y]:.4f})" for y in expected_margins if abs(actual[y] - expected_margins[y]) >= 0.001}
+    assert not wrong, wrong

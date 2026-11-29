@@ -121,6 +121,23 @@ year is now -35.2 / 10.9 / 9.7 / 5.7 / 1.1 / 0.7 / 4.9 / 6.7 % (2019-2026) again
 afterwards. The tool `tools/calibrate.py` computes that curve in memory in a second, which is how the levers were tuned. Departures, notice
 periods and overtime, and the optional dividend, were left out. Ledger checks: 37.
 
+Step 4 is split in two (decision of 2026-11-29): **4a** is what a real set of books contains whatever the data quality, so it lives in
+the default profile `clean` and goes to production; **4b** is the dirt proper (duplicates, wrong postings, vouchers that do not balance,
+dirty master data) with the ground-truth table `dq_ground_truth`, generated into a LOCAL database and an export file only, never into
+production or the API (decision of the same day). Step 4a is done in code and checked locally: about 1.7 % of the invoices get a credit
+note (a third of them full, the rest 10-60 %; dated 5 days after the invoice up to the day before the due date, so the customer pays the
+reduced amount; revenue falls by about 1 % and the ledger and `PL_miesiecznie` are net of it), about 11 % of the invoices are now paid after
+the due date (it was 1.7 %; 8-9 days late on average, a few chronic late payers among the customers), about 4 % are paid in two instalments with an open
+balance in between, a payment 15+ days late carries default interest on the new account 8050 (a financial income, below EBIT), and 40 %
+of the write-offs lodge a claim in the bankruptcy estate: only the lost part is written off and the estate pays a dividend 6-12 months
+later. The view `v_invoice_status` now tracks the money per invoice (`credited_amount`, `paid_amount`, `open_amount` = the invoice's
+share of the receivable) and has a new status `CREDITED`; two new sheets `Noty_kredytowe` and `Platnosci_klientow`. The credit notes take
+about one point off the EBIT margin, so the COGS volume discount was nudged (0.975 in 2020-22, and slightly lower in 2023-26) to keep the
+curve of D1: EBIT by year -37.8 / 10.6 / 9.6 / 6.4 / 1.1 / 0.7 / 4.9 / 6.7 % (2019, the start-up year, is left about 2.6 points lower).
+Ledger checks: 42 (new: T30 credit notes, T31 receipts, T32 lateness 10-15 % and 5-10 days, T33 interest, T34 estate claims; T3-T5, T19,
+T20 and T22 rewritten for notes, instalments and claims). Not modelled: a credit note after the payment (a refund), reminder fees,
+interest on the instalment balance of an invoice that is credited.
+
 Step 1 is done: `tools/verify.py`, a read-only script (it runs against production as safely as against a local database) that
 prints PASS/FAIL for every ledger invariant (all of `tests/gl_checks.sql`) and for the data-quality fields of an ERP quality
 report (vouchers without lines, unbalanced vouchers by count and by sum, invoices without lines, P&L = ledger in every month) and

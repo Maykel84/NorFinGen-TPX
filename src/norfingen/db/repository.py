@@ -132,6 +132,8 @@ ACCOUNTS_SEED: list[tuple[int, str, str, Optional[int]]] = [
     (7830, "Tap på krav", "OPERATING_EXPENSE", None),
     # Audit 2026-11-16, phase 3: interest on the owner loan - a financial cost, outside the 4000-7999 operating result.
     (8150, "Annen rentekostnad", "FINANCIAL_EXPENSE", None),
+    # Round 4, step 4a: default interest paid by customers who pay 15+ days late - a financial income, below EBIT.
+    (8050, "Annen renteinntekt", "FINANCIAL_INCOME", None),
     # Round 4, step 2: income tax (22 %), a tax cost BELOW the financial result - outside the 4000-7999 operating result.
     (8300, "Skattekostnad på ordinært resultat", "TAX_EXPENSE", None),
 ]
@@ -615,8 +617,8 @@ def _save_bank_transaction(cur, transaction: BankTransaction, voucher_id: Option
         """INSERT INTO bank_transactions
                (date, amount, transaction_type, description, customer_id, supplier_id,
                 order_id, supplier_invoice_id, salary_transaction_id, cogs_payable_id, vat_settlement_id,
-                account_from, account_to, voucher_id)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                account_from, account_to, voucher_id, interest_amount)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT DO NOTHING""",
         (
             transaction.date,
@@ -633,6 +635,7 @@ def _save_bank_transaction(cur, transaction: BankTransaction, voucher_id: Option
             transaction.account_from,
             transaction.account_to,
             voucher_id,
+            transaction.interest_amount,
         ),
     )
 
@@ -916,7 +919,7 @@ def save_salary(transaction: SalaryTransaction, vouchers: list[Voucher]) -> int:
 PAYMENT_WEEKEND_SHIFT_MARGIN_DAYS = 3
 ORDER_PAYMENT_LOOKBACK_DAYS = (
     MAX_PAYMENT_TERMS_DAYS + OVERDUE_PAYMENT_DELAY_DAYS + PAYMENT_WEEKEND_SHIFT_MARGIN_DAYS
-)  # OVERDUE pays +90 days later
+)  # OVERDUE pays +90 days later; a late payer in two instalments needs at most 45 + 45 + 21 + weekends (payment_schedule)
 
 
 def get_orders_for_payment_window(as_of: date, lookback_days: int = ORDER_PAYMENT_LOOKBACK_DAYS) -> list[Order]:
@@ -1004,6 +1007,45 @@ def save_write_off(voucher: Voucher, order_id: int) -> None:
     with conn.cursor() as cur:
         voucher_id = _save_voucher(cur, voucher)
         cur.execute("UPDATE orders SET write_off_voucher_id = %s WHERE id = %s", (voucher_id, order_id))
+    conn.commit()
+
+
+def get_estate_claim_orders(on_date: date) -> list[Order]:
+    """Written-off orders whose bankruptcy estate pays its dividend on `on_date` (round 4, step 4a). The SQL window is generous
+    (the dividend comes 180-365 days after a write-off 120 days past the due date, +/- weekend shifts); the exact day is decided in
+    Python by write_off.estate_dividend_date(), the one definition. A re-run changes nothing: the payment is unique on (date, order)."""
+    from norfingen.generators.write_off import estate_dividend_date
+
+    conn = get_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT id, customer_id, order_date, delivery_date, invoice_date,
+                      invoices_due_in, department_id, comment, status
+               FROM orders
+               WHERE status = 'WRITTEN_OFF' AND write_off_voucher_id IS NOT NULL
+                 AND invoice_date BETWEEN %s AND %s
+               ORDER BY id""",
+            (on_date - timedelta(days=MAX_PAYMENT_TERMS_DAYS + 120 + 365 + 10), on_date - timedelta(days=120 + 180)),
+        )
+        rows = cur.fetchall()
+    conn.commit()
+    return [o for o in _orders_with_lines(rows) if estate_dividend_date(o) == on_date]
+
+
+def save_credit_note(voucher: Voucher, note, order_id: int) -> None:
+    """Saves a credit note (round 4, step 4a): its CREDIT_NOTE voucher and the credit_notes row linking it to the invoice.
+    One transaction; at most one credit note per order (UNIQUE order_id), so re-running the day changes nothing."""
+    conn = get_connection()
+    with conn.cursor() as cur:
+        voucher_id = _save_voucher(cur, voucher)
+        cur.execute(
+            """INSERT INTO credit_notes
+                   (order_id, customer_id, credit_date, net_amount, vat_amount, gross_amount, is_full, reason, voucher_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (order_id) DO NOTHING""",
+            (order_id, note.customer_id, note.credit_date, note.net_amount, note.vat_amount, note.gross_amount,
+             note.is_full, note.reason, voucher_id),
+        )
     conn.commit()
 
 

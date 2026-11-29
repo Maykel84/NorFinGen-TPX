@@ -21,7 +21,10 @@ from datetime import date, timedelta
 from norfingen.generators.backfill import months_range
 from norfingen.generators.hours_generator import generate_daily_hours, is_working_day
 from norfingen.generators.opex_generator import cogs_payable_for, generate_monthly_opex
+from norfingen.generators.credit_note import credit_note_for
 from norfingen.generators.order_generator import generate_monthly_orders
+from norfingen.generators.payment_schedule import payment_schedule
+from norfingen.generators.write_off import estate_claim_amount, estate_dividend_date
 from norfingen.generators import depreciation as depreciation_mod
 from norfingen.generators import pension as pension_mod
 from norfingen.generators.salary_generator import generate_monthly_salary
@@ -49,6 +52,7 @@ def build(cutoff: date = CUTOFF) -> dict:
     cogs_month_net: dict[tuple[str, int], float] = {}  # (month, account) -> net COGS, whoever the supplier is
     opex_non_cogs = []
     otp_v = []
+    credit_rows, schedule_rows, estate_rows = [], [], []  # round 4, step 4a: credit notes, payment schedules, claims in an estate
     asset_additions = []  # (date, cost) of the capitalised L05 invoices: the base of the depreciation
     gross = 0.0
     gl_revenue = 0.0
@@ -60,6 +64,14 @@ def build(cutoff: date = CUTOFF) -> dict:
                     round(sum(l.amountExcludingVatCurrency for l in o.orderLines), 2),
                     round(sum(l.amountCurrency for l in o.orderLines), 2), len(o.orderLines),
                 ))
+                note = credit_note_for(o)
+                if note is not None:
+                    credit_rows.append((o.customer.id, o.invoiceDate.isoformat(), note.credit_date.isoformat(), note.net_amount,
+                                        note.vat_amount, note.gross_amount, note.is_full, note.reason))
+                schedule_rows.append((o.customer.id, o.invoiceDate.isoformat(),
+                                      tuple((i.date.isoformat(), i.principal, i.interest) for i in payment_schedule(o))))
+                if estate_claim_amount(o):
+                    estate_rows.append((o.customer.id, o.invoiceDate.isoformat(), estate_claim_amount(o), estate_dividend_date(o).isoformat()))
                 voucher = build_sales_voucher(o)  # phase 3
                 sales_v.append((voucher.date.isoformat(), voucher.description,
                                 tuple((p.account.number, p.amount) for p in voucher.postings)))
@@ -129,6 +141,9 @@ def build(cutoff: date = CUTOFF) -> dict:
         "cogs_month_net_totals": (len(cogs_month_net), digest(sorted(cogs_month_net.items()))),
         "opex_non_cogs": (len(opex_non_cogs), digest(opex_non_cogs)),
         "otp_vouchers": (len(otp_v), digest(otp_v)),  # round 4, step 2: 2 % of the gross pay, Dr 5420 / Cr 2950 (new, frozen)
+        "credit_notes": (len(credit_rows), digest(credit_rows)),  # round 4, step 4a (new, frozen)
+        "payment_schedules": (len(schedule_rows), digest(schedule_rows)),  # round 4, step 4a: every instalment, with interest (new, frozen)
+        "estate_claims": (len(estate_rows), digest(estate_rows)),  # round 4, step 4a: write-offs that lodge a claim in an estate (new, frozen)
         "depreciation_vouchers": (len(depreciation_v), digest(depreciation_v)),  # round 4, step 2: Dr 6015 / Cr 1209 (new, frozen)
         "sales_vouchers": (len(sales_v), digest(sales_v)),  # phase 3: Dr 1500 / Cr 3000 / Cr 2700 per invoice
         "revenue_in_gl": round(gl_revenue, 2),

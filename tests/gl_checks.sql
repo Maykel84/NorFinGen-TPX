@@ -24,7 +24,7 @@ FROM gl
 WHERE account_number = 1500
 HAVING SUM(amount) < -0.01;
 
--- T4: przychód w GL (konta 3xxx) = przychód z faktur, per miesiąc
+-- T4: przychód w GL (konta 3xxx) = przychód z faktur minus noty kredytowe (w miesiącu daty noty), per miesiąc
 WITH g AS (
     SELECT EXTRACT(YEAR FROM date) * 100 + EXTRACT(MONTH FROM date) AS ym, -SUM(amount) AS rev_gl
     FROM gl WHERE account_number BETWEEN 3000 AND 3999 GROUP BY 1
@@ -32,20 +32,23 @@ WITH g AS (
     SELECT EXTRACT(YEAR FROM invoice_date) * 100 + EXTRACT(MONTH FROM invoice_date) AS ym,
            SUM(amount_excluding_vat_currency) AS rev_inv
     FROM sales GROUP BY 1
+), c AS (
+    SELECT EXTRACT(YEAR FROM credit_date) * 100 + EXTRACT(MONTH FROM credit_date) AS ym, SUM(net_amount) AS credited
+    FROM credits GROUP BY 1
 )
-SELECT 'T4' AS test, COALESCE(g.ym, s.ym) AS ym, g.rev_gl, s.rev_inv
-FROM g FULL JOIN s ON g.ym = s.ym
-WHERE ABS(COALESCE(g.rev_gl, 0) - COALESCE(s.rev_inv, 0)) > 1;
+SELECT 'T4' AS test, COALESCE(g.ym, s.ym, c.ym) AS ym, g.rev_gl, COALESCE(s.rev_inv, 0) - COALESCE(c.credited, 0) AS rev_inv_net
+FROM g FULL JOIN s ON g.ym = s.ym FULL JOIN c ON COALESCE(g.ym, s.ym) = c.ym
+WHERE ABS(COALESCE(g.rev_gl, 0) - (COALESCE(s.rev_inv, 0) - COALESCE(c.credited, 0))) > 1;
 
--- T5: VAT należny (Ma 2700) = 25% przychodu 3xxx
+-- T5: VAT należny (Ma 2700 z faktur, pomniejszony o korekty z not kredytowych) = 25% przychodu 3xxx (który też jest netto po notach)
 SELECT 'T5' AS test,
-       ROUND(-SUM(CASE WHEN account_number = 2700 AND amount < 0 THEN amount END), 2) AS vat_out,
+       ROUND(-SUM(CASE WHEN account_number = 2700 AND (amount < 0 OR voucher_type = 'CREDIT_NOTE') THEN amount END), 2) AS vat_out,
        ROUND(-SUM(CASE WHEN account_number BETWEEN 3000 AND 3999 THEN amount END) * 0.25, 2) AS expected
 FROM gl
 HAVING SUM(CASE WHEN account_number BETWEEN 3000 AND 3999 THEN amount END) IS NULL  -- brak przychodu w GL = FAIL
-    OR ABS(-SUM(CASE WHEN account_number = 2700 AND amount < 0 THEN amount END)
+    OR ABS(-SUM(CASE WHEN account_number = 2700 AND (amount < 0 OR voucher_type = 'CREDIT_NOTE') THEN amount END)
           + SUM(CASE WHEN account_number BETWEEN 3000 AND 3999 THEN amount END) * 0.25)
-       > 0.01 * (SELECT COUNT(*) FROM gl WHERE account_number = 2700 AND amount < 0);
+       > 0.01 * (SELECT COUNT(*) FROM gl WHERE account_number = 2700 AND (amount < 0 OR voucher_type = 'CREDIT_NOTE'));
 -- (Faza 3: tolerancja zmieniona z 1 NOK na 1 grosz PER FAKTURA. VAT każdej faktury to 25% jej netto z dokładnością do grosza,
 --  bo linie są zaokrąglane po jednej: na 1853 faktur do 2026-09-30 1167 jest dokładnych, 531 ma +0,01, 155 ma -0,01, razem 3,16 NOK.
 --  Żadne księgowanie wierne fakturom nie zmieści się w 1 NOK na 213 mln przychodu; oryginał z progiem 1 NOK
@@ -207,24 +210,26 @@ WHERE g.account_number = 7830
   AND NOT EXISTS (SELECT 1 FROM sales s WHERE s.invoice_status = 'WRITTEN_OFF' AND g.description LIKE '%(ordre ' || s.order_id || ')%')
 HAVING COUNT(*) > 0;
 
--- T19 (faza 4): saldo należności 1500 = brutto faktur jeszcze nieopłaconych i NIESPISANYCH (faktury bez wpłaty, bez voucheru
---     spisania na 7830). Spisana faktura nie zostaje na 1500 na zawsze. PASS = 0 wierszy.
+-- T19 (faza 4; runda 4, krok 4a): saldo należności 1500 = suma NIEROZLICZONYCH kwot faktur (open_amount z v_invoice_status = brutto - nota
+--     kredytowa - wpłaty - spisanie), czyli faktur nieopłaconych, opłaconych częściowo i roszczeń w masie upadłościowej. Spisana faktura
+--     nie zostaje na 1500 na zawsze, opłacona i skreślona notą też nie. PASS = 0 wierszy.
 SELECT 'T19' AS test,
        (SELECT ROUND(SUM(amount), 2) FROM gl WHERE account_number = 1500) AS saldo_1500,
-       ROUND(SUM(s.amount_currency), 2) AS oczekiwane
-FROM sales s
-WHERE s.paid_date IS NULL
-  AND NOT EXISTS (SELECT 1 FROM gl g WHERE g.account_number = 7830 AND g.description LIKE '%(ordre ' || s.order_id || ')%')
-HAVING ABS(COALESCE((SELECT SUM(amount) FROM gl WHERE account_number = 1500), 0) - COALESCE(SUM(s.amount_currency), 0)) > 0.05;
+       ROUND(SUM(open_amount), 2) AS oczekiwane
+FROM (SELECT DISTINCT order_id, open_amount FROM sales) o
+HAVING ABS(COALESCE((SELECT SUM(amount) FROM gl WHERE account_number = 1500), 0) - COALESCE(SUM(open_amount), 0)) > 0.05;
 
--- T20 (audyt 2026-11-16, faza 5): status faktury sprzedaży wynika ze stanu faktycznego, nie z założonego zachowania klienta. PASS = 0 wierszy.
---     (a) PAID zawsze ma paid_date, a faktura z paid_date nie jest OPEN/OVERDUE; WRITTEN_OFF nigdy nie ma wpłaty;
---     (b) OVERDUE tylko dla faktur bez wpłaty, których termin (przesunięty na dzień roboczy) już minął; OPEN dla niewymagalnych;
---     (c) paid_late tylko przy wpłacie więcej niż 7 dni po terminie.
+-- T20 (audyt 2026-11-16, faza 5; runda 4, krok 4a): status faktury sprzedaży wynika ze stanu faktycznego, nie z założonego zachowania klienta.
+--     PASS = 0 wierszy.
+--     (a) PAID: nic nie zostaje do zapłaty (open_amount = 0), jest data rozliczenia (paid_date) i była wpłata; CREDITED: nota anulowała całość, brak wpłat;
+--         OPEN / OVERDUE: coś zostaje do zapłaty i faktura nie jest rozliczona; WRITTEN_OFF nigdy nie ma paid_date;
+--     (b) OVERDUE tylko dla faktur, których termin (przesunięty na dzień roboczy) już minął; OPEN dla niewymagalnych;
+--     (c) paid_late tylko przy rozliczeniu (ostatniej racie) więcej niż 7 dni po terminie; is_partially_paid tylko przy wpłacie i saldzie.
 SELECT 'T20' AS test, invoice_status, COUNT(*) AS faktury
 FROM sales
-WHERE (invoice_status = 'PAID' AND paid_date IS NULL)
-   OR (invoice_status IN ('OPEN', 'OVERDUE') AND paid_date IS NOT NULL)
+WHERE (invoice_status = 'PAID' AND (paid_date IS NULL OR open_amount > 0.005 OR paid_amount <= 0))
+   OR (invoice_status = 'CREDITED' AND (paid_amount > 0 OR open_amount > 0.005 OR paid_date IS NOT NULL))
+   OR (invoice_status IN ('OPEN', 'OVERDUE') AND (paid_date IS NOT NULL OR open_amount <= 0.005))
    OR (invoice_status = 'WRITTEN_OFF' AND paid_date IS NOT NULL)
    OR (invoice_status = 'OVERDUE' AND payment_due_date + CASE EXTRACT(ISODOW FROM payment_due_date) WHEN 6 THEN 2 WHEN 7 THEN 1 ELSE 0 END
                                       >= (SELECT MAX(date) FROM gl))
@@ -232,6 +237,7 @@ WHERE (invoice_status = 'PAID' AND paid_date IS NULL)
                                       < (SELECT MAX(date) FROM gl))
    OR (paid_late AND (paid_date IS NULL OR paid_date <= payment_due_date + 7))
    OR (NOT paid_late AND paid_date > payment_due_date + 7)
+   OR (is_partially_paid AND (paid_amount <= 0 OR open_amount <= 0.005))
    OR (is_overdue <> (invoice_status = 'OVERDUE'))
 GROUP BY invoice_status;
 
@@ -253,12 +259,14 @@ SELECT 'T21' AS test, mo.supplier_id, mo.m, COALESCE(p.n, 0) AS platnosci
 FROM months mo LEFT JOIN pay p ON p.supplier_id = mo.supplier_id AND p.m = mo.m
 WHERE COALESCE(p.n, 0) <> 1;
 
--- T22 (runda 2, pkt 1): faktura WRITTEN_OFF i voucher odpisu to ta sama rzecz, w obie strony i co do grosza. Każda faktura ze
+-- T22 (runda 2, pkt 1; runda 4, krok 4a): faktura WRITTEN_OFF i voucher odpisu to ta sama rzecz, w obie strony i co do grosza. Każda faktura ze
 --     statusem WRITTEN_OFF ma voucher z 7830 (netto), korektą VAT na 2700 (brutto - netto) i ZAPISEM na 1500 (-brutto); każdy voucher
 --     odpisu ma fakturę o statusie WRITTEN_OFF. Brak stanu "spisana faktura bez vouchera" (np. zamówienie 1761 przed 2026-12-23
---     jest OVERDUE z write_off_pending, nie WRITTEN_OFF). PASS = 0 wierszy.
+--     jest OVERDUE z write_off_pending, nie WRITTEN_OFF). Przy roszczeniu w masie upadłościowej odpis obejmuje tylko część straconą:
+--     brutto, netto i VAT pomniejszone o roszczenie (= wpłacony dywidenda + jeszcze otwarte saldo faktury). PASS = 0 wierszy.
 WITH wo AS (
-    SELECT order_id, ROUND(SUM(amount_excluding_vat_currency), 2) AS net, ROUND(SUM(amount_currency), 2) AS gross
+    SELECT order_id, ROUND(SUM(amount_excluding_vat_currency), 2) AS net, ROUND(SUM(amount_currency), 2) AS gross,
+           MAX(paid_amount) + MAX(open_amount) AS claim
     FROM sales WHERE invoice_status = 'WRITTEN_OFF' GROUP BY order_id
 ), wv AS (
     SELECT DISTINCT voucher_number FROM gl WHERE account_number = 7830
@@ -273,9 +281,9 @@ WITH wo AS (
 SELECT 'T22' AS test, COALESCE(wo.order_id, g.order_id) AS order_id, wo.net, g.net AS gl_net
 FROM wo FULL OUTER JOIN g ON g.order_id = wo.order_id
 WHERE wo.order_id IS NULL OR g.order_id IS NULL
-   OR ABS(g.net - wo.net) > 0.02
-   OR ABS(g.vat - (wo.gross - wo.net)) > 0.02
-   OR ABS(g.recv + wo.gross) > 0.02;
+   OR ABS(g.net - wo.net * (1 - wo.claim / wo.gross)) > 0.03
+   OR ABS(g.vat - (wo.gross - wo.net) * (1 - wo.claim / wo.gross)) > 0.03
+   OR ABS(g.recv + wo.gross - wo.claim) > 0.02;
 
 -- T23 (runda 2, pkt 3): COGS nie jest zależny od jednego-dwóch dostawców. Żaden dostawca nie ma więcej niż 50% łącznego COGS (netto),
 --     COGS ma co najmniej 4 dostawców, a na każdym zobowiązaniu COGS stoi dostawca. PASS = 0 wierszy. Sam podział nie zmienia
@@ -367,6 +375,111 @@ JOIN gl g ON g.account_number = 2500 AND g.date <= make_date(years.y, 5, 31)
 WHERE make_date(years.y, 5, 31) <= (SELECT MAX(date) FROM gl)
 GROUP BY years.y
 HAVING ABS(SUM(g.amount)) > 0.01;
+
+-- T30 (runda 4, krok 4a): noty kredytowe. PASS = 0 wierszy.
+--     (a) każda nota ma voucher typu CREDIT_NOTE z Wn 3000 = netto, Wn 2700 = VAT, Ma 1500 = brutto (do grosza), a każdy voucher tego typu ma notę;
+--     (b) brutto noty nie przekracza brutto faktury, a nota pełna (is_full) równa się fakturze co do grosza;
+--     (c) nota jest wystawiona co najmniej 5 dni po fakturze i nie później niż pierwsza wpłata klienta (klient płaci kwotę już po korekcie);
+--     (d) udział faktur z notą mieści się w 1,0-3,0 % (specyfikacja: 1,5-2,5 %).
+WITH cv AS (
+    SELECT g.voucher_number,
+           SUM(g.amount) FILTER (WHERE g.account_number = 3000) AS net,
+           SUM(g.amount) FILTER (WHERE g.account_number = 2700) AS vat,
+           SUM(g.amount) FILTER (WHERE g.account_number = 1500) AS recv
+    FROM gl g WHERE g.voucher_type = 'CREDIT_NOTE' GROUP BY g.voucher_number
+), inv AS (
+    SELECT order_id, MAX(invoice_date) AS invoice_date, ROUND(SUM(amount_currency), 2) AS gross,
+           ROUND(SUM(amount_excluding_vat_currency), 2) AS net, MAX(first_payment_date) AS first_payment_date
+    FROM sales GROUP BY order_id
+)
+SELECT 'T30' AS test, 'a: voucher noty ' || c.credit_note_id AS warunek, c.gross_amount AS kwota
+FROM credits c LEFT JOIN cv ON cv.voucher_number = c.voucher_number
+WHERE cv.voucher_number IS NULL OR ABS(cv.net - c.net_amount) > 0.005 OR ABS(cv.vat - c.vat_amount) > 0.005 OR ABS(cv.recv + c.gross_amount) > 0.005
+UNION ALL
+SELECT 'T30', 'a: voucher CREDIT_NOTE bez noty ' || cv.voucher_number, cv.recv
+FROM cv LEFT JOIN credits c ON c.voucher_number = cv.voucher_number WHERE c.credit_note_id IS NULL
+UNION ALL
+SELECT 'T30', 'b: nota ' || c.credit_note_id || ' wieksza niz faktura lub pelna =/= faktura', c.gross_amount
+FROM credits c JOIN inv ON inv.order_id = c.order_id
+WHERE c.gross_amount > inv.gross + 0.005 OR (c.is_full AND ABS(c.gross_amount - inv.gross) > 0.005) OR (c.is_full AND ABS(c.net_amount - inv.net) > 0.005)
+UNION ALL
+SELECT 'T30', 'c: nota ' || c.credit_note_id || ' poza oknem dat', c.gross_amount
+FROM credits c JOIN inv ON inv.order_id = c.order_id
+WHERE c.credit_date < inv.invoice_date + 5 OR (inv.first_payment_date IS NOT NULL AND c.credit_date > inv.first_payment_date)
+UNION ALL
+SELECT 'T30', 'd: udzial faktur z nota poza 1,0-3,0 %', ROUND(100.0 * (SELECT COUNT(*) FROM credits) / NULLIF((SELECT COUNT(*) FROM inv), 0), 2)
+WHERE (SELECT COUNT(*) FROM credits) < 0.010 * (SELECT COUNT(*) FROM inv) OR (SELECT COUNT(*) FROM credits) > 0.030 * (SELECT COUNT(*) FROM inv);
+
+-- T31 (runda 4, krok 4a): wpłaty klientów. PASS = 0 wierszy.
+--     (a) nic nie zostaje na minusie: wpłaty (kapitał) + nota + spisanie nie przekraczają brutto faktury (open_amount >= 0);
+--     (b) każda wpłata ma voucher BANK z Wn 1910 = cała kwota wpłaty, Ma 1500 = kapitał, Ma 8050 = odsetki i nie jest datowana przed fakturą;
+--     (c) płatności częściowe (faktura z 2+ wpłatami) to 2-7 % faktur z wpłatą i zawsze mają saldo otwarte między ratami: pierwsza rata < brutto.
+WITH inv AS (
+    SELECT order_id, MIN(open_amount) AS open_amount, MIN(invoice_date) AS invoice_date, ROUND(SUM(amount_currency), 2) AS gross
+    FROM sales GROUP BY order_id
+), rv AS (
+    SELECT g.voucher_number,
+           SUM(g.amount) FILTER (WHERE g.account_number = 1910) AS bank,
+           -SUM(g.amount) FILTER (WHERE g.account_number = 1500) AS recv,
+           COALESCE(-SUM(g.amount) FILTER (WHERE g.account_number = 8050), 0) AS interest
+    FROM gl g WHERE g.voucher_type = 'BANK' GROUP BY g.voucher_number
+), n AS (
+    SELECT order_id, COUNT(*) AS n, MIN(principal_amount) AS smallest FROM receipts GROUP BY order_id
+)
+SELECT 'T31' AS test, 'a: faktura ' || order_id || ' splacona ponad naleznosc' AS warunek, open_amount AS kwota
+FROM inv WHERE open_amount < -0.005
+UNION ALL
+SELECT 'T31', 'b: wplata ' || r.payment_id || ' =/= voucher ' || r.voucher_number, r.amount
+FROM receipts r JOIN inv ON inv.order_id = r.order_id LEFT JOIN rv ON rv.voucher_number = r.voucher_number
+WHERE rv.voucher_number IS NULL OR ABS(rv.bank - r.amount) > 0.005 OR ABS(rv.recv - r.principal_amount) > 0.005
+   OR ABS(rv.interest - r.interest_amount) > 0.005 OR r.date < inv.invoice_date
+UNION ALL
+SELECT 'T31', 'c: udzial platnosci czesciowych poza 2-7 %', ROUND(100.0 * COUNT(*) FILTER (WHERE n > 1) / NULLIF(COUNT(*), 0), 2)
+FROM n HAVING COUNT(*) FILTER (WHERE n > 1) < 0.02 * COUNT(*) OR COUNT(*) FILTER (WHERE n > 1) > 0.07 * COUNT(*)
+UNION ALL
+SELECT 'T31', 'c: platnosc czesciowa bez salda miedzy ratami (faktura ' || n.order_id || ')', n.smallest
+FROM n JOIN inv ON inv.order_id = n.order_id
+WHERE n.n > 1 AND (SELECT MIN(r.principal_amount) FROM receipts r WHERE r.order_id = n.order_id) >= inv.gross - 0.005;
+
+-- T32 (runda 4, krok 4a): realistyczne opóźnienia. Wśród faktur rozliczonych (PAID) i ZAKOŃCZONYCH miesięcy: 10-15 % płaci po terminie (po przesunięciu
+--     terminu na dzień roboczy), a średnie opóźnienie spóźnialskich to 5-10 dni (specyfikacja kroku 4). Nie uwzględnia faktur OVERDUE z założenia
+--     (90 dni). PASS = 0 wierszy.
+WITH paid AS (
+    SELECT DISTINCT order_id, payment_due_date, paid_date,
+           payment_due_date + CASE EXTRACT(ISODOW FROM payment_due_date) WHEN 6 THEN 2 WHEN 7 THEN 1 ELSE 0 END AS due_wd
+    FROM sales WHERE invoice_status = 'PAID' AND paid_date <= (SELECT MAX(date) FROM gl)
+), stats AS (
+    SELECT COUNT(*) AS n, COUNT(*) FILTER (WHERE paid_date > due_wd AND paid_date - due_wd < 80) AS late,
+           AVG(paid_date - due_wd) FILTER (WHERE paid_date > due_wd AND paid_date - due_wd < 80) AS mean_delay
+    FROM paid
+)
+SELECT 'T32' AS test, ROUND(100.0 * late / n, 1) AS spoznione_proc, ROUND(mean_delay, 1) AS srednie_opoznienie_dni
+FROM stats WHERE late < 0.10 * n OR late > 0.15 * n OR mean_delay < 5 OR mean_delay > 10;
+
+-- T33 (runda 4, krok 4a): odsetki za opóźnienie. Suma kredytów na 8050 = suma odsetek z wpłat (co do grosza); odsetki tylko przy wpłacie 15+ dni po
+--     terminie (po dniu roboczym) i nigdy ujemne. PASS = 0 wierszy.
+SELECT 'T33' AS test, 'a: 8050 w GL =/= odsetki z wplat' AS warunek,
+       ROUND(COALESCE(-(SELECT SUM(amount) FROM gl WHERE account_number = 8050), 0), 2) AS gl,
+       ROUND(COALESCE((SELECT SUM(interest_amount) FROM receipts), 0), 2) AS wplaty
+WHERE ABS(COALESCE(-(SELECT SUM(amount) FROM gl WHERE account_number = 8050), 0) - COALESCE((SELECT SUM(interest_amount) FROM receipts), 0)) > 0.005
+UNION ALL
+SELECT 'T33', 'b: odsetki przy wplacie ' || r.payment_id || ' poza zasada 15 dni', r.interest_amount, NULL
+FROM receipts r JOIN (SELECT DISTINCT order_id, payment_due_date FROM sales) s ON s.order_id = r.order_id
+WHERE r.interest_amount < 0
+   OR (r.interest_amount > 0 AND r.date - s.payment_due_date < 15);
+
+-- T34 (runda 4, krok 4a): roszczenia w masie upadłościowej. PASS = 0 wierszy.
+--     (a) wpłata na spisaną fakturę to dywidenda: nie większa niż roszczenie, wypłacona dopiero PO odpisie (180-365 dni, +/- weekend),
+--         w jednej racie, bez odsetek; (b) saldo roszczenia (open_amount spisanej faktury) jest ujemne nigdy.
+SELECT 'T34' AS test, 'a: dywidenda ' || r.payment_id AS warunek, r.amount AS kwota
+FROM receipts r
+JOIN (SELECT DISTINCT order_id, invoice_status FROM sales) s ON s.order_id = r.order_id AND s.invoice_status = 'WRITTEN_OFF'
+JOIN (SELECT substring(MAX(description) FROM '\(ordre (\d+)\)')::int AS order_id, MIN(date) AS wo_date
+      FROM gl WHERE account_number = 7830 GROUP BY voucher_number) w ON w.order_id = r.order_id
+WHERE r.date - w.wo_date NOT BETWEEN 178 AND 368 OR r.interest_amount <> 0
+UNION ALL
+SELECT 'T34', 'b: ujemne saldo roszczenia, faktura ' || order_id, MIN(open_amount)
+FROM sales WHERE invoice_status = 'WRITTEN_OFF' GROUP BY order_id HAVING MIN(open_amount) < -0.005;
 
 -- REGRESJA (faza 0.5a; reguła z decyzji (c) w SPEC, zastępuje pierwotne 211 624 547 na 2026-10-30,
 -- które nie uwzględniało faktur weekendowych gubionych przez przebieg dzienny).

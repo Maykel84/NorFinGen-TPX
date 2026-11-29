@@ -41,6 +41,7 @@ class VoucherType(str, Enum):
     SALARY = "SALARY"  # SalaryTransaction + feriepenger — created explicitly by the generator
     BANK = "BANK"  # bank payments — Tier 4
     MANUAL = "MANUAL"  # founding capital, corrections — backfill
+    CREDIT_NOTE = "CREDIT_NOTE"  # round 4, step 4a - a credit note against a sales invoice: Dr 3000 / Dr 2700 / Cr 1500
     ADJUSTMENT = "ADJUSTMENT"  # round 4, step 2 - period-end accounting entries: depreciation, income tax, pension (OTP) accrual
     OPERATING_COST = "OPERATING_COST"  # Phase 3 — canteen/representation/transport/implementation equipment: a cash cost with no separate source document (not a SupplierInvoice)
 

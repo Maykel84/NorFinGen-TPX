@@ -25,7 +25,8 @@ class BankTransaction(BaseModel):
 
     id: Optional[int] = None
     date: date  # payment date
-    amount: float  # positive amount
+    amount: float  # positive amount (a customer receipt: principal + interest)
+    interest_amount: float = 0.0  # the default-interest part of a customer receipt (account 8050), round 4 step 4a
     transaction_type: BankTransactionType
     description: str
     customer_id: Optional[int] = None  # set if payment from a customer

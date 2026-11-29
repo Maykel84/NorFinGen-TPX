@@ -6,7 +6,9 @@ from norfingen.generators.bank_transaction_generator import (
     build_outgoing_payment,
     generate_daily_bank_transactions,
 )
+from norfingen.generators.credit_note import credit_note_for
 from norfingen.generators.order_generator import generate_monthly_orders
+from norfingen.generators.payment_schedule import payment_schedule
 from norfingen.generators.supplier_invoice_generator import generate_monthly_supplier_invoices
 from norfingen.models.bank_transaction import BankTransactionType
 from norfingen.generators.money import pg_round2
@@ -15,14 +17,27 @@ from norfingen.seed.workdays import next_working_day
 from norfingen.seed.roster import customer_by_number
 
 
+def plain_order(customer_id: int, month: int = 1, year: int = 2024):
+    """The first invoice of the customer in 2024-2025 that gets the plain single-payment treatment: no credit note, paid on its due
+    date in one go (round 4, step 4a made lateness, instalments and credit notes part of the schedule; this test is about the amounts)."""
+    for y, m in [(year, month)] + [(year + (n + month - 1) // 12, (n + month - 1) % 12 + 1) for n in range(1, 24)]:
+        for order in generate_monthly_orders(y, m):
+            if order.customer.id != customer_id or order.status != OrderStatus.PAID or credit_note_for(order) is not None:
+                continue
+            schedule = payment_schedule(order)
+            if len(schedule) == 1 and schedule[0].interest == 0 \
+                    and schedule[0].date == next_working_day(order.invoiceDate + timedelta(days=order.invoicesDueIn)):
+                return order
+    raise AssertionError("no plain order found")
+
+
 def test_incoming_payment_matches_order_gross_amount():
-    orders = generate_monthly_orders(2024, 1)
-    order = next(o for o in orders if o.customer.id == 1)  # K01, payment_terms=30
+    order = plain_order(1)  # K01, payment_terms=30
     # Gross = the per-line values rounded the way Postgres stores them (pg_round2),
     # so it equals SUM(order_lines.amount_currency) - not round(sum(unrounded lines)).
     expected_gross = round(sum(pg_round2(line.amountCurrency) for line in order.orderLines), 2)
 
-    transaction, voucher = build_incoming_payment(order, payment_terms=30)
+    transaction, voucher = build_incoming_payment(order)
 
     assert transaction.transaction_type == BankTransactionType.INCOMING
     assert transaction.amount == expected_gross
@@ -66,18 +81,18 @@ def test_written_off_order_never_generates_incoming_payment():
     order = next(o for o in orders if o.customer.id == 1)
     written_off_order = order.model_copy(update={"status": OrderStatus.WRITTEN_OFF})
 
-    assert build_incoming_payment(written_off_order, payment_terms=30) is None
+    assert build_incoming_payment(written_off_order) is None
 
 
 def test_overdue_order_delays_payment_by_extra_days():
-    orders = generate_monthly_orders(2024, 1)
-    order = next(o for o in orders if o.customer.id == 1)
+    order = plain_order(1)
     overdue_order = order.model_copy(update={"status": OrderStatus.OVERDUE})
 
     normal_date = order.invoiceDate + timedelta(days=30)
-    transaction, voucher = build_incoming_payment(overdue_order, payment_terms=30)
+    transaction, voucher = build_incoming_payment(overdue_order)
 
     assert transaction.date == next_working_day(normal_date + timedelta(days=OVERDUE_PAYMENT_DELAY_DAYS))
+    assert transaction.interest_amount > 0  # 90 days late: a reminder and default interest (8050)
     assert voucher.validate_balance()
 
 
@@ -104,10 +119,13 @@ def test_all_incoming_payments_balance():
         orders = generate_monthly_orders(2024, month)
         for order in orders:
             if order.status == OrderStatus.WRITTEN_OFF:
-                assert build_incoming_payment(order, payment_terms=30) is None
+                assert build_incoming_payment(order) is None
                 continue
-            _, voucher = build_incoming_payment(order, payment_terms=30)
-            assert voucher.validate_balance()
+            payment = build_incoming_payment(order)
+            if payment is None:
+                assert credit_note_for(order).is_full  # the only way a live invoice is not paid: a full credit note cancelled it
+                continue
+            assert payment[1].validate_balance()
 
 
 def test_all_outgoing_payments_balance():
@@ -119,10 +137,9 @@ def test_all_outgoing_payments_balance():
 
 
 def test_generate_daily_bank_transactions_incoming_on_payment_day():
-    # K02: invoice_day=7, payment_terms=14 -> zapłata 2024-01-21
+    # K02: invoice_day=7, payment_terms=14 -> an on-time payment 14 days after the invoice (a plain order, see plain_order)
     k02 = customer_by_number("K02")
-    orders = generate_monthly_orders(2024, 1)
-    order = next(o for o in orders if o.customer.id == 2)
+    order = plain_order(2)
     payment_day = next_working_day(order.invoiceDate + timedelta(days=k02.payment_terms))
 
     on_day = generate_daily_bank_transactions(payment_day.year, payment_day.month, payment_day.day, [order], [])

@@ -491,6 +491,33 @@ ALTER TABLE vat_settlements ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS analyst_read_only ON vat_settlements;
 CREATE POLICY analyst_read_only ON vat_settlements FOR SELECT TO analyst USING (true);
 
+-- ─────────────────────────────────────────────────── Round 4, step 4a — credit notes and late-payment interest
+--
+-- credit_notes: one row per credit note against a sales invoice (at most ONE per order: UNIQUE order_id). The voucher
+-- (type CREDIT_NOTE: Dr 3000 / Dr 2700 / Cr 1500) carries the money, this row carries the link to the invoice and the
+-- reason. net/vat/gross are positive amounts of the credited part; is_full = the whole invoice is cancelled.
+CREATE TABLE IF NOT EXISTS credit_notes (
+    id           SERIAL PRIMARY KEY,
+    order_id     INTEGER NOT NULL UNIQUE REFERENCES orders(id),
+    customer_id  INTEGER REFERENCES customers(id),
+    credit_date  DATE NOT NULL,
+    net_amount   NUMERIC(14, 2) NOT NULL,
+    vat_amount   NUMERIC(14, 2) NOT NULL,
+    gross_amount NUMERIC(14, 2) NOT NULL,
+    is_full      BOOLEAN NOT NULL,
+    reason       TEXT,
+    voucher_id   INTEGER REFERENCES vouchers(id)
+);
+CREATE INDEX IF NOT EXISTS idx_credit_notes_date ON credit_notes(credit_date);
+ALTER TABLE credit_notes ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON credit_notes;
+CREATE POLICY analyst_read_only ON credit_notes FOR SELECT TO analyst USING (true);
+
+-- bank_transactions.interest_amount: the default interest (account 8050) that a late customer pays together with the invoice;
+-- `amount` is the whole receipt (principal + interest), the part that clears the receivable is amount - interest_amount.
+-- A customer can pay one invoice in two instalments: several INCOMING rows per order_id (UNIQUE is per date).
+ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS interest_amount NUMERIC(12, 2) NOT NULL DEFAULT 0;
+
 -- ─────────────────────────────────────────────────── Step 2 — read-only access (Power BI)
 --
 -- The RLS policies above FILTER rows, but do NOT grant the underlying read
@@ -565,11 +592,19 @@ JOIN customers c ON c.id = o.customer_id
 JOIN order_lines ol ON ol.order_id = o.id;
 
 CREATE OR REPLACE VIEW v_pl_monthly WITH (security_invoker = true) AS
-WITH revenue_cte AS (
-    SELECT DATE_TRUNC('month', o.order_date) AS month_start,
-           SUM(ol.amount_excluding_vat_currency) AS revenue
+WITH invoiced AS (
+    SELECT DATE_TRUNC('month', o.order_date) AS month_start, SUM(ol.amount_excluding_vat_currency) AS invoiced
     FROM orders o JOIN order_lines ol ON ol.order_id = o.id
     GROUP BY 1
+), credited AS (
+    -- round 4, step 4a: a credit note reduces the revenue of the month it is dated in (as the ledger does)
+    SELECT DATE_TRUNC('month', credit_date) AS month_start, SUM(net_amount) AS credited
+    FROM credit_notes GROUP BY 1
+), revenue_cte AS (
+    SELECT COALESCE(i.month_start, c.month_start) AS month_start,
+           COALESCE(i.invoiced, 0) - COALESCE(c.credited, 0) AS revenue,
+           COALESCE(c.credited, 0) AS credited
+    FROM invoiced i FULL OUTER JOIN credited c ON i.month_start = c.month_start
 ),
 cost_cte AS (
     SELECT DATE_TRUNC('month', v.date) AS month_start,
@@ -607,7 +642,9 @@ SELECT TO_CHAR(COALESCE(r.month_start, c.month_start), 'YYYY-MM') AS month,
        ROUND(-COALESCE(c.financial_cost, 0), 2) AS financial_result,
        ROUND(COALESCE(c.tax_cost, 0), 2)        AS tax,
        ROUND(COALESCE(r.revenue, 0) - COALESCE(c.labor_cost, 0) - COALESCE(c.operating_cost, 0) - COALESCE(c.cogs, 0)
-             - COALESCE(c.financial_cost, 0) - COALESCE(c.tax_cost, 0), 2) AS net_result
+             - COALESCE(c.financial_cost, 0) - COALESCE(c.tax_cost, 0), 2) AS net_result,
+       -- credit_notes: the net amount credited in the month; revenue above is ALREADY net of it
+       ROUND(COALESCE(r.credited, 0), 2)        AS credit_notes
 FROM revenue_cte r FULL OUTER JOIN cost_cte c ON r.month_start = c.month_start
 ORDER BY 1;
 
@@ -677,10 +714,17 @@ ORDER BY month_start;
 -- orders.status is the generator's internal intent (the customer's modelled behaviour: PAID / OVERDUE / WRITTEN_OFF) and
 -- says WRITTEN_OFF from the day the order is created, months before the write-off voucher exists (120 days after the due
 -- date). Read the status from here; Faktury_sprzedazy (Excel + API export) uses this view too.
+-- Round 4, step 4a: an invoice can be credited (credit_notes) and paid in several instalments (several INCOMING rows), so
+-- the money is tracked per invoice:  open_amount = gross - credited - paid (principal) - written off  = this invoice's share
+-- of the receivable 1500, to the cent.
 --   invoice_status  WRITTEN_OFF  the write-off voucher is booked (orders.write_off_voucher_id; Dr 7830 + Dr 2700 / Cr 1500)
---                   PAID         a customer payment is booked in the bank
---                   OVERDUE      unpaid and the due date (moved to a working day) has passed
---                   OPEN         unpaid and not yet due
+--                   CREDITED     the credit note cancelled the whole invoice, nothing was paid
+--                   PAID         nothing is open any more (paid in one go or in instalments, after a partial credit note too)
+--                   OVERDUE      something is still open and the due date (moved to a working day) has passed
+--                   OPEN         something is still open and the due date has not passed
+--   paid_date       the day the invoice was SETTLED (the last instalment); NULL while something is open, for CREDITED and WRITTEN_OFF
+--   first_payment_date / is_partially_paid: the first instalment; true while an invoice with a payment still has an open balance
+--   interest_amount default interest the customer paid on top (account 8050), not part of paid_amount
 --   write_off_pending / write_off_planned_date: the generator already decided this invoice is bad debt, but the voucher is
 --                   not booked yet - the invoice is still OVERDUE until that day, never WRITTEN_OFF without a voucher.
 -- "Today" is the newest generated date, not the clock.
@@ -689,18 +733,41 @@ SELECT o.id AS order_id,
        s.st AS invoice_status,
        (s.st = 'OVERDUE') AS is_overdue,
        (o.invoice_date + o.invoices_due_in) AS payment_due_date,
-       b.date AS paid_date,
-       COALESCE(b.date > (o.invoice_date + o.invoices_due_in) + 7, FALSE) AS paid_late,
+       CASE WHEN o.write_off_voucher_id IS NULL AND m.open_amount <= 0.005 AND m.paid_amount > 0 THEN m.last_payment_date END AS paid_date,
+       COALESCE(o.write_off_voucher_id IS NULL AND m.open_amount <= 0.005 AND m.paid_amount > 0
+                AND m.last_payment_date > (o.invoice_date + o.invoices_due_in) + 7, FALSE) AS paid_late,
        o.write_off_voucher_id,
        (o.status = 'WRITTEN_OFF' AND o.write_off_voucher_id IS NULL) AS write_off_pending,
        CASE WHEN o.status = 'WRITTEN_OFF' AND o.write_off_voucher_id IS NULL
             THEN (o.invoice_date + o.invoices_due_in + 120
                   + CASE EXTRACT(ISODOW FROM o.invoice_date + o.invoices_due_in + 120) WHEN 6 THEN 2 WHEN 7 THEN 1 ELSE 0 END)
-       END AS write_off_planned_date
+       END AS write_off_planned_date,
+       m.gross_amount,
+       m.credited_amount,
+       m.paid_amount,
+       m.interest_amount,
+       m.written_off_amount,
+       m.open_amount,
+       (o.write_off_voucher_id IS NULL AND m.paid_amount > 0 AND m.open_amount > 0.005) AS is_partially_paid,
+       m.first_payment_date
 FROM orders o
-LEFT JOIN bank_transactions b ON b.order_id = o.id AND b.transaction_type = 'INCOMING'
+CROSS JOIN LATERAL (
+    SELECT g.gross_amount, g.credited_amount, g.paid_amount, g.interest_amount, g.written_off_amount,
+           ROUND(g.gross_amount - g.credited_amount - g.paid_amount - g.written_off_amount, 2) AS open_amount,
+           g.first_payment_date, g.last_payment_date
+    FROM (SELECT COALESCE((SELECT SUM(ol.amount_currency) FROM order_lines ol WHERE ol.order_id = o.id), 0) AS gross_amount,
+                 COALESCE((SELECT SUM(cn.gross_amount) FROM credit_notes cn WHERE cn.order_id = o.id), 0) AS credited_amount,
+                 COALESCE((SELECT SUM(b.amount - b.interest_amount) FROM bank_transactions b
+                           WHERE b.order_id = o.id AND b.transaction_type = 'INCOMING'), 0) AS paid_amount,
+                 COALESCE((SELECT SUM(b.interest_amount) FROM bank_transactions b
+                           WHERE b.order_id = o.id AND b.transaction_type = 'INCOMING'), 0) AS interest_amount,
+                 COALESCE((SELECT -SUM(p.amount) FROM postings p
+                           WHERE p.voucher_id = o.write_off_voucher_id AND p.account_number = 1500), 0) AS written_off_amount,
+                 (SELECT MIN(b.date) FROM bank_transactions b WHERE b.order_id = o.id AND b.transaction_type = 'INCOMING') AS first_payment_date,
+                 (SELECT MAX(b.date) FROM bank_transactions b WHERE b.order_id = o.id AND b.transaction_type = 'INCOMING') AS last_payment_date) g
+) m
 CROSS JOIN LATERAL (SELECT CASE WHEN o.write_off_voucher_id IS NOT NULL THEN 'WRITTEN_OFF'
-          WHEN b.date IS NOT NULL THEN 'PAID'
+          WHEN m.open_amount <= 0.005 THEN CASE WHEN m.paid_amount > 0 THEN 'PAID' ELSE 'CREDITED' END
           WHEN (o.invoice_date + o.invoices_due_in
                 + CASE EXTRACT(ISODOW FROM o.invoice_date + o.invoices_due_in) WHEN 6 THEN 2 WHEN 7 THEN 1 ELSE 0 END)
                < GREATEST((SELECT MAX(date) FROM vouchers), (SELECT MAX(order_date) FROM orders)) THEN 'OVERDUE'

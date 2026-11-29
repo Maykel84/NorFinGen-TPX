@@ -48,6 +48,8 @@ EXPORT_TABLES = {
     "vat": "Rozliczenia_MVA",
     "pay": "Payroll_per_pracownik",
     "bs": "Bilans_miesiecznie",
+    "credits": "Noty_kredytowe",
+    "receipts": "Platnosci_klientow",
 }
 
 # Data-quality checks beyond gl_checks.sql: (id, description, SQL returning the VIOLATIONS; no rows = PASS)
@@ -74,10 +76,11 @@ EXTRA_CHECKS: list[tuple[str, str, str]] = [
            OR ABS(pl.labor_cost - ROUND(g.labor, 2)) > 0.02
            OR ABS(pl.operating_cost - ROUND(g.opex, 2)) > 0.02
            OR ABS(pl.cogs - ROUND(g.cogs, 2)) > 0.02"""),
-    ("Q5", "account 3000 in total = sales invoices without VAT (to the cent)",
-     """SELECT 'Q5', ROUND(-gl_total, 2) AS gl_3000, ROUND(sales_total, 2) AS invoices
+    ("Q5", "account 3000 in total = sales invoices without VAT minus credit notes (to the cent)",
+     """SELECT 'Q5', ROUND(-gl_total, 2) AS gl_3000, ROUND(sales_total, 2) AS invoices_minus_credit_notes
         FROM (SELECT (SELECT COALESCE(SUM(p.amount), 0) FROM postings p WHERE p.account_number = 3000) AS gl_total,
-                     (SELECT COALESCE(SUM(amount_excluding_vat_currency), 0) FROM order_lines) AS sales_total) x
+                     (SELECT COALESCE(SUM(amount_excluding_vat_currency), 0) FROM order_lines)
+                     - (SELECT COALESCE(SUM(net_amount), 0) FROM credit_notes) AS sales_total) x
         WHERE ABS(-gl_total - sales_total) > 0.05"""),
 ]
 

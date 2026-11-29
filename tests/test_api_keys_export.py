@@ -307,6 +307,8 @@ def test_excel_export_produces_valid_workbook_with_expected_sheets():
         "Payroll_per_pracownik",
         "Postingi_GL",
         "Bilans_miesiecznie",  # round 4, step 2
+        "Noty_kredytowe",  # round 4, step 4a
+        "Platnosci_klientow",  # round 4, step 4a
     }
     ws = wb["PL_miesiecznie"]
     assert [c.value for c in next(ws.iter_rows(max_row=1))] == [
@@ -322,6 +324,7 @@ def test_excel_export_produces_valid_workbook_with_expected_sheets():
         "financial_result",
         "tax",
         "net_result",
+        "credit_notes",  # round 4, step 4a: appended again, revenue is already net of it
     ]
 
 

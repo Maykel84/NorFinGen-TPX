@@ -18,7 +18,7 @@ URL = os.environ.get("DATABASE_URL", "")
 if urlparse(URL).hostname not in ("127.0.0.1", "localhost", "::1"):
     sys.exit("refusing to run: set DATABASE_URL to a local database")
 TABLES = ["orders", "order_lines", "supplier_invoices", "salary_transactions", "payslips", "salary_specifications",
-          "vouchers", "postings", "bank_transactions", "hour_entries", "generation_state"]
+          "vouchers", "postings", "bank_transactions", "hour_entries", "generation_state", "credit_notes"]
 conn = psycopg2.connect(URL)
 cur = conn.cursor()
 out = {}

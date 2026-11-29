@@ -117,10 +117,11 @@ def test_extras_are_cash_purchases_with_25_percent_vat_in_the_months_they_fall_i
 
 # ------------------------------------------------------------------ COGS volume discount and the team
 def test_the_cogs_volume_discount_grows_with_scale_and_never_goes_up():
-    assert [cogs_volume_discount(y) for y in (2019, 2022)] == [1.0, 1.0]
-    values = [cogs_volume_discount(y) for y in range(2022, 2028)]
+    # round 4, step 4a: 2020-22 got a 2.5 % nudge to offset the credit notes (0.975); the start-up year 2019 has no discount
+    assert cogs_volume_discount(2019) == 1.0
+    values = [cogs_volume_discount(y) for y in range(2019, 2028)]
     assert values == sorted(values, reverse=True) and values[-1] == cogs_volume_discount(2030)
-    assert cogs_volume_discount(2026) < cogs_volume_discount(2024) < cogs_volume_discount(2023) < 1.0
+    assert cogs_volume_discount(2026) < cogs_volume_discount(2024) < cogs_volume_discount(2023) < cogs_volume_discount(2022) <= 1.0
 
 
 def test_the_new_hires_start_on_the_first_working_day_of_their_month():

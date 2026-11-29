@@ -66,6 +66,7 @@ from norfingen.db.repository import (  # noqa: E402
     ensure_schema,
     get_asset_additions,
     get_credit_total,
+    get_estate_claim_orders,
     get_orders_for_payment_window,
     get_orders_to_write_off,
     get_results_before_tax_by_year,
@@ -77,6 +78,7 @@ from norfingen.db.repository import (  # noqa: E402
     latest_hour_entry_date,
     save_all,
     save_bank_transactions,
+    save_credit_note,
     save_cogs_accrual,
     save_write_off,
     save_hour_entries,
@@ -89,6 +91,7 @@ from norfingen.db.repository import (  # noqa: E402
 from norfingen.generators.backfill import FOUNDING_CAPITAL_DATE, founding_capital_voucher  # noqa: E402
 from norfingen.generators.owner_loan import loan_drawdown_voucher, loan_service_voucher  # noqa: E402
 from norfingen.generators.write_off import build_write_off_voucher  # noqa: E402
+from norfingen.generators.credit_note import build_credit_note_voucher, credit_note_for  # noqa: E402
 from norfingen.generators.depreciation import depreciation_voucher  # noqa: E402
 from norfingen.generators.income_tax import advance_tax_payment_voucher, instalment_dates, tax_voucher  # noqa: E402
 from norfingen.generators.pension import (  # noqa: E402
@@ -117,6 +120,8 @@ from norfingen.seed.payroll import active_employees, last_working_day, should_ge
 from norfingen.seed.roster import numeric_id, supplier_by_number  # noqa: E402
 
 logger = logging.getLogger("run_daily")
+
+CREDIT_NOTE_LOOKBACK_DAYS = 50  # a credit note is dated at most (longest payment terms 45 days) after its invoice, plus a weekend shift
 
 
 def process_day(target_date: date, skip_setup: bool = False) -> dict:
@@ -179,6 +184,15 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
             save_all(voucher)
         stats["operating_costs"] += 1
 
+    # 1b. Noty kredytowe (runda 4, krok 4a): ok. 2 % faktur jest korygowane notą datowaną 5 dni po fakturze do dnia przed terminem,
+    #     więc PRZED płatnością (krok 3), która już uwzględnia notę. Decyzja jest czystą funkcją faktury, więc ponowny przebieg dnia
+    #     nic nie zmienia (jedna nota na zamówienie, voucher unikalny po (data, opis)).
+    for order in get_orders_for_payment_window(target_date, lookback_days=CREDIT_NOTE_LOOKBACK_DAYS):
+        note = credit_note_for(order)
+        if note is not None and note.credit_date == target_date:
+            save_credit_note(build_credit_note_voucher(order, note), note, order.id)
+            stats["credit_notes"] = stats.get("credit_notes", 0) + 1
+
     # 2a. Spisanie należności, które nie zostaną zapłacone (audyt, faza 4): 120 dni po terminie płatności faktury.
     #     PRZED krokiem 2b: jeśli to ostatni dzień terminu VAT, korekta 2700 musi być już w księdze, gdy liczone są sumy.
     for order in get_orders_to_write_off(target_date):
@@ -204,6 +218,7 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
     pending_vat = get_unpaid_vat_settlements(target_date)
     bank_txns = generate_daily_bank_transactions(
         year, month, day, pending_orders, pending_invoices, pending_cogs, pending_vat,
+        estate_claims=get_estate_claim_orders(target_date),
     )
     if bank_txns:
         save_bank_transactions(bank_txns)

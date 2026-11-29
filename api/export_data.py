@@ -40,7 +40,7 @@ from api.db import data_pool
 _COLUMNS: dict[str, list[str]] = {
     "PL_miesiecznie": [
         "month", "revenue", "labor_cost", "operating_cost", "cogs", "operating_result", "is_partial",
-        "depreciation", "ebitda", "financial_result", "tax", "net_result",
+        "depreciation", "ebitda", "financial_result", "tax", "net_result", "credit_notes",
     ],
     "Bilans_miesiecznie": [
         "month", "fixed_assets_net", "receivables", "cash", "other_assets", "total_assets", "long_term_debt",
@@ -52,6 +52,14 @@ _COLUMNS: dict[str, list[str]] = {
         "customer_number", "city", "postal_code", "count",
         "unit_price_excluding_vat_currency", "amount_excluding_vat_currency", "amount_currency",
         "invoice_status", "is_overdue", "payment_due_date", "paid_date", "paid_late",
+        "credited_amount", "paid_amount", "interest_amount", "open_amount", "is_partially_paid", "first_payment_date",
+    ],
+    "Noty_kredytowe": [
+        "credit_note_id", "order_id", "customer_id", "customer_number", "customer_name", "invoice_date", "credit_date",
+        "net_amount", "vat_amount", "gross_amount", "is_full", "reason", "voucher_number",
+    ],
+    "Platnosci_klientow": [
+        "payment_id", "date", "order_id", "customer_id", "amount", "interest_amount", "principal_amount", "voucher_number",
     ],
     "Faktury_zakupu": [
         "invoice_number", "supplier_id", "invoice_date", "payment_due_date",
@@ -88,12 +96,21 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
     return {
         "PL_miesiecznie": (
             """
-            WITH revenue_cte AS (
-                SELECT DATE_TRUNC('month', o.order_date) AS month,
-                       SUM(ol.amount_excluding_vat_currency) AS revenue
+            WITH invoiced AS (
+                SELECT DATE_TRUNC('month', o.order_date) AS month, SUM(ol.amount_excluding_vat_currency) AS invoiced
                 FROM orders o JOIN order_lines ol ON ol.order_id = o.id
                 WHERE o.order_date BETWEEN $1 AND $2
                 GROUP BY 1
+            ),
+            credited AS (
+                SELECT DATE_TRUNC('month', credit_date) AS month, SUM(net_amount) AS credited
+                FROM credit_notes WHERE credit_date BETWEEN $1 AND $2 GROUP BY 1
+            ),
+            revenue_cte AS (
+                SELECT COALESCE(i.month, c.month) AS month,
+                       COALESCE(i.invoiced, 0) - COALESCE(c.credited, 0) AS revenue,
+                       COALESCE(c.credited, 0) AS credited
+                FROM invoiced i FULL OUTER JOIN credited c ON i.month = c.month
             ),
             cost_cte AS (
                 SELECT DATE_TRUNC('month', v.date) AS month,
@@ -131,7 +148,8 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
                            - COALESCE(c.operating_cost, 0)
                            - COALESCE(c.cogs, 0)
                            - COALESCE(c.financial_cost, 0)
-                           - COALESCE(c.tax_cost, 0))                       AS net_result
+                           - COALESCE(c.tax_cost, 0))                       AS net_result,
+                       ROUND(COALESCE(r.credited, 0))                       AS credit_notes
             FROM revenue_cte r FULL OUTER JOIN cost_cte c ON r.month = c.month
             ORDER BY 1
             """,
@@ -157,13 +175,42 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
                    s.is_overdue,
                    s.payment_due_date,
                    s.paid_date,
-                   s.paid_late
+                   s.paid_late,
+                   s.credited_amount,
+                   s.paid_amount,
+                   s.interest_amount,
+                   s.open_amount,
+                   s.is_partially_paid,
+                   s.first_payment_date
             FROM orders o
             JOIN customers c ON c.id = o.customer_id
             JOIN order_lines ol ON ol.order_id = o.id
             JOIN v_invoice_status s ON s.order_id = o.id
             WHERE o.order_date BETWEEN $1 AND $2
             ORDER BY o.order_date, o.id
+            """,
+            params,
+        ),
+        "Noty_kredytowe": (
+            """
+            SELECT cn.id AS credit_note_id, cn.order_id, cn.customer_id, c.customer_number, c.name AS customer_name,
+                   o.invoice_date, cn.credit_date, cn.net_amount, cn.vat_amount, cn.gross_amount, cn.is_full, cn.reason,
+                   cn.voucher_id AS voucher_number
+            FROM credit_notes cn
+            JOIN orders o ON o.id = cn.order_id
+            JOIN customers c ON c.id = cn.customer_id
+            WHERE cn.credit_date BETWEEN $1 AND $2
+            ORDER BY cn.credit_date, cn.id
+            """,
+            params,
+        ),
+        "Platnosci_klientow": (
+            """
+            SELECT b.id AS payment_id, b.date, b.order_id, b.customer_id, b.amount, b.interest_amount,
+                   b.amount - b.interest_amount AS principal_amount, b.voucher_id AS voucher_number
+            FROM bank_transactions b
+            WHERE b.transaction_type = 'INCOMING' AND b.date BETWEEN $1 AND $2
+            ORDER BY b.date, b.id
             """,
             params,
         ),

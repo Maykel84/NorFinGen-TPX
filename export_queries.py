@@ -14,11 +14,19 @@ docs/SESSION_HANDOFF.md dla pełnej mapy stara->nowa nazwa kolumny.
 
 QUERIES = {
     "PL_miesiecznie": """
-        WITH revenue_cte AS (
-            SELECT DATE_TRUNC('month', o.order_date) AS month,
-                   SUM(ol.amount_excluding_vat_currency) AS revenue
+        WITH invoiced AS (
+            SELECT DATE_TRUNC('month', o.order_date) AS month, SUM(ol.amount_excluding_vat_currency) AS invoiced
             FROM orders o JOIN order_lines ol ON ol.order_id = o.id
             GROUP BY 1
+        ),
+        credited AS (
+            SELECT DATE_TRUNC('month', credit_date) AS month, SUM(net_amount) AS credited FROM credit_notes GROUP BY 1
+        ),
+        revenue_cte AS (
+            SELECT COALESCE(i.month, c.month) AS month,
+                   COALESCE(i.invoiced, 0) - COALESCE(c.credited, 0) AS revenue,
+                   COALESCE(c.credited, 0) AS credited
+            FROM invoiced i FULL OUTER JOIN credited c ON i.month = c.month
         ),
         cost_cte AS (
             SELECT DATE_TRUNC('month', v.date) AS month,
@@ -55,7 +63,8 @@ QUERIES = {
                        - COALESCE(c.operating_cost, 0)
                        - COALESCE(c.cogs, 0)
                        - COALESCE(c.financial_cost, 0)
-                       - COALESCE(c.tax_cost, 0))                       AS net_result
+                       - COALESCE(c.tax_cost, 0))                       AS net_result,
+                   ROUND(COALESCE(r.credited, 0))                       AS credit_notes
         FROM revenue_cte r FULL OUTER JOIN cost_cte c ON r.month = c.month
         ORDER BY 1
     """,
@@ -89,12 +98,38 @@ QUERIES = {
                s.is_overdue,
                s.payment_due_date,
                s.paid_date,
-               s.paid_late
+               s.paid_late,
+               s.credited_amount,
+               s.paid_amount,
+               s.interest_amount,
+               s.open_amount,
+               s.is_partially_paid,
+               s.first_payment_date
         FROM orders o
         JOIN customers c ON c.id = o.customer_id
         JOIN order_lines ol ON ol.order_id = o.id
         JOIN v_invoice_status s ON s.order_id = o.id
         ORDER BY o.order_date, o.id
+    """,
+    # Round 4, step 4a: credit notes against sales invoices (voucher type CREDIT_NOTE: Dr 3000 / Dr 2700 / Cr 1500). One row per
+    # credit note; net/vat/gross are positive amounts of the credited part, is_full = the whole invoice was cancelled.
+    "Noty_kredytowe": """
+        SELECT cn.id AS credit_note_id, cn.order_id, cn.customer_id, c.customer_number, c.name AS customer_name,
+               o.invoice_date, cn.credit_date, cn.net_amount, cn.vat_amount, cn.gross_amount, cn.is_full, cn.reason,
+               cn.voucher_id AS voucher_number
+        FROM credit_notes cn
+        JOIN orders o ON o.id = cn.order_id
+        JOIN customers c ON c.id = cn.customer_id
+        ORDER BY cn.credit_date, cn.id
+    """,
+    # Round 4, step 4a: every customer receipt (one row per bank booking; an invoice paid in two instalments has two rows).
+    # amount = the whole receipt, interest_amount = default interest on top (account 8050), principal_amount = what cleared 1500.
+    "Platnosci_klientow": """
+        SELECT b.id AS payment_id, b.date, b.order_id, b.customer_id, b.amount, b.interest_amount,
+               b.amount - b.interest_amount AS principal_amount, b.voucher_id AS voucher_number
+        FROM bank_transactions b
+        WHERE b.transaction_type = 'INCOMING'
+        ORDER BY b.date, b.id
     """,
     "Faktury_zakupu": """
         SELECT si.invoice_number, si.supplier_id, si.invoice_date, si.payment_due_date,

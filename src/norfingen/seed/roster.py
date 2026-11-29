@@ -952,12 +952,16 @@ S01_COGS_PER_SMB_CLIENT_MONTHLY = 13_300  # weight 1x (base unit)
 # customer, so it grew from 31 % to 56 % of revenue as the portfolio grew from 16 to 46 customers. With scale a reseller gets better
 # terms from Microsoft, Ingram Micro, Atea and Proact: the multiplier on the COGS rates falls with the year. 1.00 up to 2022 (the
 # history that already had a sensible 31-32 %); applied to BOTH the S02 (Azure) and the S01 (tools, licences, hardware) pass-through.
-COGS_VOLUME_DISCOUNT_BY_YEAR: dict[int, float] = {2023: 0.93, 2024: 0.85, 2025: 0.75}
-COGS_VOLUME_DISCOUNT_FROM_2026 = 0.72
+# Round 4, step 4a (2026-11-30): credit notes take ~1 % of the revenue back, so the same lever is nudged a few points in every year
+# from 2020 to keep the margin curve of decision D1 (2019, the start-up year, is left at its ~2.6 points lower result); the multiplier never rises, a volume discount does not shrink.
+COGS_VOLUME_DISCOUNT_BY_YEAR: dict[int, float] = {
+    2020: 0.975, 2021: 0.975, 2022: 0.975, 2023: 0.90, 2024: 0.826, 2025: 0.735,
+}
+COGS_VOLUME_DISCOUNT_FROM_2026 = 0.699
 
 
 def cogs_volume_discount(year: int) -> float:
-    if year < 2023:
+    if year < 2020:
         return 1.0
     return COGS_VOLUME_DISCOUNT_BY_YEAR.get(year, COGS_VOLUME_DISCOUNT_FROM_2026)
 

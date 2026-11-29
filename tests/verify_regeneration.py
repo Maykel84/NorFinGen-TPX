@@ -119,6 +119,8 @@ def main() -> int:
                      from orders o join order_lines ol on ol.order_id=o.id group by o.id),
         np as (select i.* from inv i where not exists (select 1 from bank_transactions b where b.order_id=i.id and b.transaction_type='INCOMING'))
         select case when status='WRITTEN_OFF' then 'written off (by design)'
+                    when exists (select 1 from credit_notes cn where cn.order_id=np.id and cn.is_full) then 'fully credited (by design)'
+                    when status='PAID' and invoice_date+invoices_due_in+47 > current_date then 'inside the lateness window (up to +45 days)'
                     when status='OVERDUE' and invoice_date+invoices_due_in+90 > current_date then 'overdue, +90d still ahead'
                     when status='PAID' and invoice_date+invoices_due_in > current_date then 'due date ahead'
                     when extract(isodow from invoice_date+invoices_due_in+(case when status='OVERDUE' then 90 else 0 end)) in (6,7)
@@ -132,10 +134,9 @@ def main() -> int:
 
     check("every customer payment is on a working day", local.one("select count(*) from bank_transactions where transaction_type='INCOMING' and extract(isodow from date) in (6,7)") == 0)
     check("every supplier payment is on a working day", local.one("select count(*) from bank_transactions where transaction_type='OUTGOING' and supplier_invoice_id is not null and extract(isodow from date) in (6,7)") == 0)
-    check("customer payment == SUM(order_lines.amount_currency), always",
-          local.one("""select count(*) from bank_transactions b join (select order_id, sum(amount_currency) g from order_lines group by order_id) l
-                       on l.order_id=b.order_id where b.transaction_type='INCOMING' and b.amount<>l.g""") == 0)
-    check("no order paid twice", local.one("select count(*) from (select order_id from bank_transactions where transaction_type='INCOMING' and order_id is not null group by 1 having count(*)>1) t") == 0)
+    check("customer receipts never exceed the invoice gross less its credit note (round 4, step 4a; gl_checks T31)",
+          local.one("select count(*) from v_invoice_status where open_amount < -0.005") == 0)
+    check("no order is paid in more than two instalments", local.one("select count(*) from (select order_id from bank_transactions where transaction_type='INCOMING' and order_id is not null group by 1 having count(*)>2) t") == 0)
     check("the whole ledger sums to zero (gl_checks T1)", abs(f(local.one("select coalesce(sum(amount),0) from postings"))) < 0.005,
           str(local.one("select sum(amount) from postings")))
     worst = local.all("select v.voucher_type, max(abs(s)) from (select voucher_id, sum(amount) s from postings group by 1) t join vouchers v on v.id=t.voucher_id group by 1 order by 1")
@@ -157,24 +158,23 @@ def main() -> int:
           f"{local.one('select count(*) from orders')} orders, {local.one(chr(39).join(['select count(*) from vouchers where voucher_type=','OUTGOING_INVOICE','']))} sales vouchers")
     rev_diff = local.one("""with g as (select to_char(v.date,'YYYY-MM') m, -sum(p.amount) r from vouchers v join postings p on p.voucher_id=v.id
                                        where p.account_number=3000 group by 1),
-                                s as (select to_char(o.invoice_date,'YYYY-MM') m, sum(ol.amount_excluding_vat_currency) r
-                                      from orders o join order_lines ol on ol.order_id=o.id group by 1)
+                                s0 as (select to_char(o.invoice_date,'YYYY-MM') m, sum(ol.amount_excluding_vat_currency) r
+                                       from orders o join order_lines ol on ol.order_id=o.id group by 1),
+                                c as (select to_char(credit_date,'YYYY-MM') m, sum(net_amount) r from credit_notes group by 1),
+                                s as (select coalesce(s0.m, c.m) m, coalesce(s0.r,0) - coalesce(c.r,0) r from s0 full join c on s0.m=c.m)
                            select coalesce(max(abs(coalesce(g.r,0)-coalesce(s.r,0))),0) from g full join s on g.m=s.m""")
-    check("ledger revenue (Cr 3000) == invoiced revenue (order_lines) in every month (gl_checks T4)", f(rev_diff) < 0.005, f"worst monthly difference {f(rev_diff):.4f} NOK")
-    vat_out = f(local.one("select -sum(amount) from postings where account_number=2700 and amount<0"))
+    check("ledger revenue (Cr 3000) == invoiced revenue less credit notes in every month (gl_checks T4)", f(rev_diff) < 0.005, f"worst monthly difference {f(rev_diff):.4f} NOK")
+    vat_out = f(local.one("""select -sum(p.amount) from postings p join vouchers v on v.id=p.voucher_id
+                             where p.account_number=2700 and (p.amount<0 or v.voucher_type='CREDIT_NOTE')"""))
     rev_gl = f(local.one("select -sum(amount) from postings where account_number=3000"))
-    n_inv = local.one("select count(*) from postings where account_number=2700 and amount<0")
+    n_inv = local.one("""select count(*) from postings p join vouchers v on v.id=p.voucher_id where p.account_number=2700 and (p.amount<0 or v.voucher_type='CREDIT_NOTE')""")
     check("output VAT == 25% of revenue within 1 cent per invoice (gl_checks T5)", abs(vat_out - 0.25 * rev_gl) <= 0.01 * n_inv,
           f"VAT {vat_out:,.2f} | 25% of revenue {0.25 * rev_gl:,.2f} | diff {vat_out - 0.25 * rev_gl:+.2f} NOK over {n_inv} invoices (the original 1 NOK bound would FAIL)")
     bal_1500 = f(local.one("select sum(amount) from postings where account_number=1500"))
-    open_gross = f(local.one("""select coalesce(sum(ol.amount_currency),0) from orders o join order_lines ol on ol.order_id=o.id
-                                where not exists (select 1 from bank_transactions b where b.order_id=o.id and b.transaction_type='INCOMING')"""))
-    # audit phase 4: a written-off receivable is cleared from 1500 by its own voucher (Dr 7830 + Dr 2700 / Cr 1500)
-    written_off = f(local.one("""select coalesce(-sum(p.amount),0) from postings p join vouchers v on v.id=p.voucher_id
-                                where p.account_number=1500 and v.description like 'Tap på krav%'"""))
-    check("receivable 1500 >= 0 and == gross of the invoices without a payment, less the written-off ones (gl_checks T3 / T19)",
-          bal_1500 >= -0.005 and abs(bal_1500 - (open_gross - written_off)) < 0.005,
-          f"1500 balance {bal_1500:,.2f} | unpaid invoices {open_gross:,.2f} - written off {written_off:,.2f}")
+    open_gross = f(local.one("select coalesce(sum(open_amount),0) from v_invoice_status"))  # gross - credit note - payments - write-off, per invoice
+    check("receivable 1500 >= 0 and == the open amount of every invoice (gl_checks T3 / T19)",
+          bal_1500 >= -0.005 and abs(bal_1500 - open_gross) < 0.005,
+          f"1500 balance {bal_1500:,.2f} | sum of open amounts {open_gross:,.2f}")
     traps = local.all("""select o.status, count(*), round(sum(g)/1e6, 2) from orders o
                          join (select order_id, sum(amount_currency) g from order_lines group by 1) l on l.order_id=o.id
                          where not exists (select 1 from bank_transactions b where b.order_id=o.id and b.transaction_type='INCOMING')

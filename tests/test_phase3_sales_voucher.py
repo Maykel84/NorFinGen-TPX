@@ -99,19 +99,28 @@ def test_output_vat_is_25_percent_of_ledger_revenue_within_a_cent_per_invoice():
 
 
 def test_the_payment_clears_the_receivable_to_the_grosz():
-    """Dr 1500 on the invoice and Cr 1500 on the payment are the same number: they cancel exactly. Checked both for a
-    fresh Order and for one read back from the database (storedGrossAmountCurrency), which is what the pipeline pays."""
+    """Dr 1500 on the invoice, Cr 1500 on the credit note (if any) and Cr 1500 on every payment add up to exactly zero. Checked both
+    for a fresh Order and for one read back from the database (storedGrossAmountCurrency), which is what the pipeline pays.
+    (Round 4, step 4a: an invoice can be credited and paid in two instalments, with default interest on top that is NOT receivable.)"""
+    from norfingen.generators.credit_note import build_credit_note_voucher, credit_note_for
+    from norfingen.generators.payment_schedule import payment_schedule
+    from norfingen.generators.bank_transaction_generator import build_instalment_payment
+
     checked = 0
     for order in _orders():
         if order.status == OrderStatus.WRITTEN_OFF:
             continue
         for candidate in (order, order.model_copy(update={"storedGrossAmountCurrency": order_gross_amount(order)})):
-            invoice_voucher = build_sales_voucher(candidate)
-            payment = build_incoming_payment(candidate, payment_terms=customer_by_id(candidate.customer.id).payment_terms)
-            assert payment is not None
-            receivable = [p for v in (invoice_voucher, payment[1]) for p in v.postings if p.account.number == 1500]
+            vouchers = [build_sales_voucher(candidate)]
+            note = credit_note_for(candidate)
+            if note is not None:
+                vouchers.append(build_credit_note_voucher(candidate.model_copy(update={"id": 1}), note))
+            for instalment in payment_schedule(candidate):
+                transaction, voucher = build_instalment_payment(candidate, instalment)
+                assert transaction.amount == round(instalment.principal + instalment.interest, 2)
+                vouchers.append(voucher)
+            receivable = [p for v in vouchers for p in v.postings if p.account.number == 1500]
             assert abs(sum(p.amount for p in receivable)) < 0.005
-            assert payment[0].amount == order_gross_amount(candidate)
         checked += 1
     assert checked > 1700
 
@@ -121,7 +130,7 @@ def test_a_written_off_invoice_stays_on_the_receivable():
     written_off = [o for o in _orders() if o.status == OrderStatus.WRITTEN_OFF]
     assert written_off
     for order in written_off:
-        assert build_incoming_payment(order, payment_terms=30) is None
+        assert build_incoming_payment(order) is None
         assert build_sales_voucher(order).postings[0].amount == order_gross_amount(order)
 
 

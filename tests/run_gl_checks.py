@@ -73,6 +73,8 @@ def main() -> int:
     cur.execute(f"CREATE VIEW vat AS {_strip_order_by(QUERIES['Rozliczenia_MVA'])}")
     cur.execute(f"CREATE VIEW pay AS {_strip_order_by(QUERIES['Payroll_per_pracownik'])}")
     cur.execute(f"CREATE VIEW bs AS {_strip_order_by(QUERIES['Bilans_miesiecznie'])}")
+    cur.execute(f"CREATE VIEW credits AS {_strip_order_by(QUERIES['Noty_kredytowe'])}")
+    cur.execute(f"CREATE VIEW receipts AS {_strip_order_by(QUERIES['Platnosci_klientow'])}")
 
     results = []
     for test_id, sql in _statements((ROOT / "tests" / "gl_checks.sql").read_text(encoding="utf-8")):

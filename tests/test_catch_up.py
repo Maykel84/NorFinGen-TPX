@@ -30,7 +30,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_daily as run_daily_module  # noqa: E402
 
 from norfingen.db import repository  # noqa: E402
-from norfingen.generators.bank_transaction_generator import _incoming_payment_date  # noqa: E402
+from norfingen.generators.payment_schedule import amount_still_owed, payment_schedule  # noqa: E402
+from norfingen.generators.write_off import estate_dividend_date  # noqa: E402
 from norfingen.generators.money import pg_round2  # noqa: E402
 from norfingen.generators.order_generator import generate_monthly_orders  # noqa: E402
 from norfingen.generators.supplier_invoice_generator import generate_monthly_supplier_invoices  # noqa: E402
@@ -180,6 +181,7 @@ class FakeStore:
         self.vat = {}             # (year, term) -> VatSettlement (UNPAID until its payment is booked)
         self.vat_vouchers = {}    # (year, term) -> settlement Voucher
         self.payments = {}        # unique key -> BankTransaction
+        self.credit_notes = {}    # order id -> CreditNote (round 4, step 4a)
         self._next_id = 1
         for order in seed_orders:
             self.save_orders([order])
@@ -204,6 +206,15 @@ class FakeStore:
 
     def save_write_off(self, voucher, order_id):
         self.save_all(voucher)
+
+    def save_credit_note(self, voucher, note, order_id):  # round 4, step 4a: the voucher is the ledger side, one note per order
+        if order_id not in self.credit_notes:
+            self.credit_notes[order_id] = note
+            self.save_all(voucher)
+
+    def get_estate_claim_orders(self, on_date):  # round 4, step 4a: the dividend of a bankruptcy estate, decided in Python
+        from norfingen.generators.write_off import estate_dividend_date
+        return [o for o in self.orders.values() if estate_dividend_date(o) == on_date]
 
     def get_orders_to_write_off(self, on_date):
         from norfingen.generators.write_off import write_off_date  # phase 4
@@ -315,6 +326,7 @@ class FakeStore:
             save_hour_entries=MagicMock(), save_salary=self.save_salary,
             get_asset_additions=self.get_asset_additions, get_credit_total=self.get_credit_total,
             get_results_before_tax_by_year=self.get_results_before_tax_by_year,
+            save_credit_note=self.save_credit_note, get_estate_claim_orders=self.get_estate_claim_orders,
         )
 
 
@@ -417,26 +429,28 @@ def test_no_customer_payment_is_lost_or_duplicated(weekdays_only_store):
         if t.transaction_type == BankTransactionType.INCOMING:
             incoming.setdefault(t.order_id, []).append(t)
 
-    checked = 0
+    checked = shifted = 0
     for order in store.orders.values():
         if order.status == OrderStatus.WRITTEN_OFF:
-            assert order.id not in incoming
+            assert all(t.date == estate_dividend_date(order) for t in incoming.get(order.id, []))  # only a bankruptcy dividend
             continue
-        due = _incoming_payment_date(order, customer_by_id(order.customer.id).payment_terms)
-        if not (WINDOW_START <= due <= WINDOW_END):
-            continue
-        checked += 1
-        got = incoming.get(order.id, [])
-        assert len(got) == 1, f"order {order.id} ({order.invoiceDate}, due {due}): {len(got)} payments"
-        assert got[0].date == due
-        assert got[0].amount == order.storedGrossAmountCurrency  # to the grosz, not recomputed
+        # round 4, step 4a: the schedule (credit note, lateness, instalments, interest) is the single definition of what is paid when
+        for instalment in payment_schedule(order):
+            if not (WINDOW_START <= instalment.date <= WINDOW_END):
+                continue
+            checked += 1
+            got = [t for t in incoming.get(order.id, []) if t.date == instalment.date]
+            assert len(got) == 1, f"order {order.id} ({order.invoiceDate}, instalment {instalment.date}): {len(got)} payments"
+            assert got[0].amount == instalment.amount and got[0].interest_amount == instalment.interest
+            assert is_working_day(got[0].date)
+            shifted += not is_working_day(order.invoiceDate + timedelta(days=order.invoicesDueIn))
+        if payment_schedule(order) and WINDOW_START <= payment_schedule(order)[-1].date <= WINDOW_END:
+            # everything is paid exactly once, to the grosz: the receivable of the order clears
+            paid = round(sum(t.amount - t.interest_amount for t in incoming.get(order.id, [])), 2)
+            assert abs(paid - amount_still_owed(order)) < 0.005
     assert checked > 40
     # the window really exercises the weekend shift (otherwise this test would prove nothing)
-    shifted = [o for o in store.orders.values() if o.status != OrderStatus.WRITTEN_OFF
-               and WINDOW_START <= _incoming_payment_date(o, customer_by_id(o.customer.id).payment_terms) <= WINDOW_END
-               and not is_working_day(o.invoiceDate + timedelta(days=customer_by_id(o.customer.id).payment_terms)
-                                      + (timedelta(days=repository.OVERDUE_PAYMENT_DELAY_DAYS) if o.status == OrderStatus.OVERDUE else timedelta(0)))]
-    assert len(shifted) >= 5
+    assert shifted >= 5
 
 
 def test_no_supplier_payment_is_lost_or_duplicated(weekdays_only_store):
