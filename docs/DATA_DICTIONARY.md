@@ -328,6 +328,7 @@ Business meaning: the header of an accounting entry. Since accounting phase 3 it
 | amount | NUMERIC(14,2) | **+ = debit, - = credit**. The postings of a voucher sum to **exactly zero, to the cent** (`validate_balance()`, tolerance half a cent). VAT is a posting of its own, not an exception to the balance |
 | vat_amount | NUMERIC(14,2) | Information only: the VAT contained in a cost / revenue line. It is **not** part of the balance, and summing it double-counts - the VAT is its own posting (Dr 2710 on a purchase invoice, Cr 2700 on a sale) |
 | customer_id / supplier_id / employee_id / department_id | INTEGER (FK) | Analytical dimensions — populated depending on the posting type (e.g. customer_id for account 1500; employee_id is never populated today and is dropped from the GL export) |
+| project_id | INTEGER (FK) | → projects.id. **Round 4, step 6.** Revenue 3000 of a customer whose project has started (and the credit note against it), and the labour cost 5000 / 5099 / 5400 / 5420 in proportion to the hours the employee logged on projects that month. NULL everywhere else. `department_id` is now set on **every operating line (accounts 3000-7999)** and on no other (see "Analytical dimensions" below). The uniqueness of a line is `(voucher_id, account_number, amount, department_id, project_id)` (NULL counted as 0), because a split can produce two lines of the same account and amount. |
 
 **Accounting phase 2 - input VAT is its own posting.** Every purchase-invoice voucher (`INCOMING_INVOICE`) is now `Dr cost (net) + Dr 2710 Inngående merverdiavgift (VAT) / Cr 2400 Leverandørgjeld (gross)`. The VAT line is gross - net, both already rounded to the cent, so the voucher balances exactly by construction. A zero-VAT invoice gets no 2710 line. Before this the voucher was `Dr cost (net) / Cr 2400 (gross)` with the VAT only in `vat_amount`: it was out of balance by exactly its VAT, `validate_balance()` excused that, and the ledger as a whole was out of balance by the sum of input VAT (3.77 mln NOK). Cost lines and the 2400 credit are unchanged (the purchase-invoice vouchers without the 2710 line are identical to the previous ones, posting by posting), so no P&L figure moved. The sum of Dr 2710 equals the sum of `supplier_invoices.vat_amount_currency` to the grosz.
 
@@ -420,6 +421,27 @@ Business meaning: a container for consultant hours per customer — used exclusi
 | updated_at | TIMESTAMPTZ | Last time it moved |
 
 Business meaning: internal bookkeeping (phase 0.5a), not business data. `run_daily` processes every calendar day in `(watermark, today]` and moves the watermark only after a day is fully committed, so a day the cron missed (every weekend: the workflow runs Mon-Fri) is caught up on the next run instead of being lost. The watermark only moves forward (`GREATEST` on upsert). RLS is on with no policy: the read-only roles see nothing. `run_backfill.py --mode daily` sets it to its end date.
+
+### Analytical dimensions (round 4, step 6)
+
+Decision of 2026-11-29: department on the whole operating result, project on revenue and on labour, a yearly budget, the whole history 2019-2026. **No amount changed**: every account keeps its monthly total to the cent (verified against the production ledger before the step: 3036 account-month cells, 0 differences); only the lines were split and labelled.
+
+| Account(s) | Department |
+|---|---|
+| 3000 / 3100 revenue (and the credit notes against it) | 1 Salg (the selling unit, as the order's department has always been) |
+| 5000 / 5099 / 5400 / 5420 labour | the department of the employee paid (one line per department, and per project) |
+| 4290, 4292 delivery cost of the support service | 2 Leveranse |
+| 4291 Microsoft/Azure resale, 6410 software licences, 6540 equipment | 3 Teknologi |
+| 7000 travel, 7320 advertising, 7420 representation | 1 Salg |
+| 5900, 6015 depreciation, 6300 rent, 6600, 6700 external services, 6800 office, 6900 telephone, 7350 canteen, 7500 insurance, 7790, 7830 loss on receivables | 4 Okonomi (administration cost centre) |
+| 8xxx financial items, 8300 tax, balance sheet | none |
+
+**Project.** The revenue line of an invoice carries the project of its customer (PRJ = customer, 1:1) when the project has started on the invoice date; the credit note carries the same project as the invoice line it corrects. Labour: an employee's month is spread over the projects they logged hours on in proportion to the hours; the hours on no project (internal work, sickness, leave) leave that share without a project (about 23 % of the payroll carries a project). The same shares serve salary, holiday-pay provision, employer tax and pension, so a project's labour cost is complete.
+
+### budgets / v_budget_vs_actual
+`budgets (year, month, account_number, department_id, amount)`: the annual budget of the operating result, **in the ledger's sign** (cost positive, revenue negative), 2369 rows for 2020-2026; there is **no budget for 2019** (founding year). It is written once on 1 January (`generators/budget.py`) from the previous year's ledger and the roster, never from the year it describes, and is never revised. Assumptions: revenue = last year x (1 + the planned growth: 2020 +130 %, then +15 / +20 / +22 / +18 / +15 / +14 %) spread evenly; delivery cost = planned revenue x last year's cost ratio; labour = the roster on the first working day of the month with a flat 3 % raise from July (no sickness, June planned like any month); other 6xxx/7xxx cost = the same month last year + 3 %; **not budgeted**: 7830 loss on receivables, 6015 depreciation.
+
+`v_budget_vs_actual` (also the sheet `Budzet_vs_wykonanie`): `month` (YYYY-MM), `account_number`, `account_name`, `department_id`, `department_name`, `budget_amount`, `actual_amount`, `variance_amount` (= actual - budget; for a cost positive means an overspend, for revenue negative means more than planned), `variance_pct`. A row exists where there is a budget or an actual; `variance_pct` is NULL without a budget. Revenue against budget by year: 17.49 vs 16.41 mln (2020), 19.80 vs 20.11, 23.30 vs 23.75, 29.66 vs 28.43, 34.40 vs 35.00, 39.80 vs 39.55 mln (2025).
 
 ### ref_currencies
 Round 4, step 5 (decision D3, narrowed 2026-11-29). Norges Bank's daily spot rate, NOK per 1 unit: `currency` (USD / EUR), `rate_date` (business day), `nok_per_unit`, `source`. 1997 days each, 2018-12-20 .. 2026-11-27, **real data** (data.norges-bank.no, dataset EXR, 14:15 CET), bundled as `src/norfingen/seed/fx_rates_nok.csv`; beyond the end of the file the last rate is held (extend it with `tools/update_fx_rates.py`).

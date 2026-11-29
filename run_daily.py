@@ -66,6 +66,7 @@ from norfingen.db.repository import (  # noqa: E402
     ensure_schema,
     get_asset_additions,
     get_credit_total,
+    get_dimension_actuals,
     get_estate_claim_orders,
     get_open_foreign_items,
     get_voucher_by_description,
@@ -80,6 +81,7 @@ from norfingen.db.repository import (  # noqa: E402
     latest_hour_entry_date,
     save_all,
     save_bank_transactions,
+    save_budget,
     save_credit_note,
     save_cogs_accrual,
     save_write_off,
@@ -101,11 +103,13 @@ from norfingen.generators.fx_revaluation import (  # noqa: E402
     revaluation_voucher,
 )
 from norfingen.generators.credit_note import build_credit_note_voucher, credit_note_for  # noqa: E402
+from norfingen.generators.budget import budget_rows, is_budget_day  # noqa: E402
 from norfingen.generators.depreciation import depreciation_voucher  # noqa: E402
 from norfingen.generators.income_tax import advance_tax_payment_voucher, instalment_dates, tax_voucher  # noqa: E402
 from norfingen.generators.pension import (  # noqa: E402
     ACCOUNT_PENSION_LIABILITY,
     otp_base,
+    otp_base_by_employee,
     otp_payment_voucher,
     otp_voucher,
     quarter_paid_on,
@@ -169,6 +173,10 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
     if target_date == FOUNDING_CAPITAL_DATE:
         save_all(founding_capital_voucher())
         save_all(loan_drawdown_voucher())  # audit phase 3: the owner's start-up loan arrives with the capital
+
+    # 0b. Budżet roku (runda 4, krok 6): 1 stycznia, z ksiąg poprzedniego roku i rostera; nigdy z roku, którego dotyczy. Bez 2019 (rok założenia).
+    if is_budget_day(target_date):
+        stats["budget_rows"] = save_budget(budget_rows(year, get_dimension_actuals(year - 1)))
 
     # 1. Zamówienia klientów datowane dzisiaj (także weekendowe: faktura zachowuje swoją datę).
     orders = orders_dated(target_date)
@@ -259,7 +267,7 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
             stats["bank_transactions"] += 1
 
         # 5a. Obowiązkowa składka OTP (runda 4, krok 2): 2 % brutto płac z tego miesiąca, zobowiązanie do kwartalnej wpłaty.
-        otp = otp_voucher(target_date, otp_base(salary_txn))
+        otp = otp_voucher(target_date, otp_base(salary_txn), otp_base_by_employee(salary_txn))
         if otp is not None:
             save_all(otp)
 

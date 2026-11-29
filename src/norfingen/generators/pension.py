@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.dimensions import bucket_postings, payroll_bases
 from norfingen.generators.voucher import Posting, Voucher, VoucherType, acct, assert_voucher_valid
 from norfingen.seed.workdays import next_working_day
 
@@ -42,16 +43,27 @@ def otp_base(salary_txn) -> float:
     ), 2)
 
 
-def otp_voucher(on_date: date, base: float) -> Optional[Voucher]:
+def otp_base_by_employee(salary_txn) -> dict[int, float]:
+    """The same base as otp_base(), per employee (employee id -> gross pay), for booking the expense per department and project."""
+    return payroll_bases(salary_txn.payslips, GROSS_WAGE_TYPES)
+
+
+def otp_voucher(on_date: date, base: float, base_by_employee: Optional[dict[int, float]] = None) -> Optional[Voucher]:
+    """The month's OTP accrual. With `base_by_employee` (employee id -> gross pay) the expense 5420 is booked per department and project
+    (round 4, step 6); the total is the same either way."""
     amount = round(base * OTP_RATE, 2)
     if amount <= 0:
         return None
+    if base_by_employee:
+        expense = bucket_postings(on_date, ACCOUNT_OTP_EXPENSE, {e: b * OTP_RATE for e, b in base_by_employee.items()}, amount, on_date.year, on_date.month)
+    else:
+        expense = [Posting(date=on_date, account=acct(ACCOUNT_OTP_EXPENSE), amount=amount)]
     voucher = Voucher(
         date=on_date,
         description=f"Obligatorisk tjenestepensjon (OTP) {on_date.year}-{on_date.month:02d}",
         voucherType=VoucherType.ADJUSTMENT,
         postings=[
-            Posting(date=on_date, account=acct(ACCOUNT_OTP_EXPENSE), amount=amount),
+            *expense,
             Posting(date=on_date, account=acct(ACCOUNT_PENSION_LIABILITY), amount=-amount),
         ],
     )

@@ -25,6 +25,7 @@ splitting off licences would change no figure; it stays unused until someone wan
 
 from __future__ import annotations
 
+from norfingen.generators.dimensions import revenue_project
 from norfingen.generators.money import pg_round2
 from norfingen.generators.voucher import Posting, Voucher, VoucherType, acct, assert_voucher_valid
 from norfingen.models.order import Order
@@ -63,6 +64,7 @@ def build_sales_voucher(order: Order) -> Voucher:
         Posting(date=day, account=acct(ACCOUNT_RECEIVABLES), amount=gross, customer=order.customer),
         Posting(
             date=day, account=acct(ACCOUNT_SALES_REVENUE), amount=-net, department=order.department,
+            project=revenue_project(order),
             vatType=SALES_VAT_TYPE_REF if vat else None, vatAmount=vat or None,
         ),
     ]

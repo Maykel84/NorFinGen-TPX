@@ -51,7 +51,7 @@ ensure_schema(); seed_reference_data()
 conn = get_connection()
 cur = conn.cursor()
 cur.execute("""TRUNCATE orders, order_lines, supplier_invoices, salary_transactions, payslips, salary_specifications,
-               vouchers, postings, bank_transactions, hour_entries, generation_state RESTART IDENTITY CASCADE""")
+               vouchers, postings, bank_transactions, hour_entries, generation_state, budgets RESTART IDENTITY CASCADE""")
 conn.commit()
 print("  truncated")
 PYEOF

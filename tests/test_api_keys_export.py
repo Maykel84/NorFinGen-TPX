@@ -309,6 +309,7 @@ def test_excel_export_produces_valid_workbook_with_expected_sheets():
         "Bilans_miesiecznie",  # round 4, step 2
         "Noty_kredytowe",  # round 4, step 4a
         "Platnosci_klientow",  # round 4, step 4a
+        "Budzet_vs_wykonanie",  # round 4, step 6
     }
     ws = wb["PL_miesiecznie"]
     assert [c.value for c in next(ws.iter_rows(max_row=1))] == [

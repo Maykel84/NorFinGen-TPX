@@ -82,7 +82,11 @@ _COLUMNS: dict[str, list[str]] = {
     ],
     "Postingi_GL": [
         "date", "voucher_number", "voucher_type", "description", "account_number", "amount",
-        "vat_amount", "customer_id", "supplier_id",
+        "vat_amount", "customer_id", "supplier_id", "department_id", "project_id",
+    ],
+    "Budzet_vs_wykonanie": [
+        "month", "account_number", "account_name", "department_id", "department_name",
+        "budget_amount", "actual_amount", "variance_amount", "variance_pct",
     ],
 }
 
@@ -307,10 +311,21 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
             """
             SELECT v.date, v.id AS voucher_number, v.voucher_type, v.description,
                    p.account_number, p.amount,
-                   p.vat_amount, p.customer_id, p.supplier_id
+                   p.vat_amount, p.customer_id, p.supplier_id,
+                   p.department_id, p.project_id
             FROM vouchers v JOIN postings p ON p.voucher_id = v.id
             WHERE v.date BETWEEN $1 AND $2
             ORDER BY v.date, v.id
+            """,
+            params,
+        ),
+        "Budzet_vs_wykonanie": (
+            """
+            SELECT month, account_number, account_name, department_id, department_name,
+                   budget_amount, actual_amount, variance_amount, variance_pct
+            FROM v_budget_vs_actual
+            WHERE month BETWEEN TO_CHAR($1::date, 'YYYY-MM') AND TO_CHAR($2::date, 'YYYY-MM')
+            ORDER BY month, account_number, department_id
             """,
             params,
         ),
@@ -368,7 +383,7 @@ def _format_decimal_columns(ws, columns):
         for cell in ws[letter][1:]:
             cell.number_format = "0.00"
     # Identifiers are whole numbers (NULL = an empty cell): shown as 7, never 7.0, whatever a BI tool decides to do with blanks.
-    for name in ("customer_id", "supplier_id", "voucher_number"):
+    for name in ("customer_id", "supplier_id", "voucher_number", "department_id", "project_id"):
         if name in columns:
             letter = openpyxl.utils.get_column_letter(list(columns).index(name) + 1)
             for cell in ws[letter][1:]:

@@ -29,7 +29,7 @@ ensure_schema(); seed_reference_data()
 conn = psycopg2.connect(os.environ["DATABASE_URL"]); conn.autocommit = True
 cur = conn.cursor()
 cur.execute("""TRUNCATE orders, order_lines, supplier_invoices, salary_transactions, payslips, salary_specifications,
-               vouchers, postings, bank_transactions, hour_entries, generation_state RESTART IDENTITY CASCADE""")
+               vouchers, postings, bank_transactions, hour_entries, generation_state, budgets RESTART IDENTITY CASCADE""")
 EOF
 
 echo "[$(date +%T)] pipeline: 2019-01-01 -> ${LAST_DAY:-today}"

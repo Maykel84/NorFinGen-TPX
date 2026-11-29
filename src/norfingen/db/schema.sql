@@ -221,8 +221,7 @@ CREATE TABLE IF NOT EXISTS postings (
     customer_id     INTEGER REFERENCES customers(id),
     supplier_id     INTEGER REFERENCES suppliers(id),
     employee_id     INTEGER REFERENCES employees(id),
-    department_id   INTEGER REFERENCES departments(id),
-    UNIQUE (voucher_id, account_number, amount)
+    department_id   INTEGER REFERENCES departments(id)
 );
 
 -- ─────────────────────────────────────────────────── Tier 4 — bank / projects / timesheet
@@ -237,6 +236,14 @@ CREATE TABLE IF NOT EXISTS projects (
     status      VARCHAR(20) DEFAULT 'ACTIVE',
     description TEXT
 );
+
+-- Round 4, step 6 (analytical dimensions): every operating posting (accounts 3000-7999) carries a department, revenue and project labour also a project
+-- (generators/dimensions.py). Splitting a line by department/project can produce two lines of the same account and amount in one voucher, so the old
+-- UNIQUE (voucher_id, account_number, amount) became a unique index that includes the two dimensions (NULL counted as 0).
+ALTER TABLE postings ADD COLUMN IF NOT EXISTS project_id INTEGER REFERENCES projects(id);
+ALTER TABLE postings DROP CONSTRAINT IF EXISTS postings_voucher_id_account_number_amount_key;
+CREATE UNIQUE INDEX IF NOT EXISTS postings_dedupe
+    ON postings (voucher_id, account_number, amount, COALESCE(department_id, 0), COALESCE(project_id, 0));
 
 CREATE TABLE IF NOT EXISTS bank_transactions (
     id                  SERIAL PRIMARY KEY,
@@ -411,6 +418,7 @@ CREATE INDEX IF NOT EXISTS idx_payslips_transaction ON payslips(transaction_id);
 CREATE INDEX IF NOT EXISTS idx_salary_specifications_payslip ON salary_specifications(payslip_id);
 CREATE INDEX IF NOT EXISTS idx_postings_voucher ON postings(voucher_id);
 CREATE INDEX IF NOT EXISTS idx_postings_account ON postings(account_number);
+CREATE INDEX IF NOT EXISTS idx_postings_dimensions ON postings(department_id, project_id);
 CREATE INDEX IF NOT EXISTS idx_vouchers_date ON vouchers(date);
 CREATE INDEX IF NOT EXISTS idx_projects_customer ON projects(customer_id);
 CREATE INDEX IF NOT EXISTS idx_bank_transactions_customer ON bank_transactions(customer_id);
@@ -813,4 +821,47 @@ CREATE OR REPLACE VIEW v_headcount_monthly WITH (security_invoker = true) AS
 SELECT TO_CHAR(date, 'YYYY-MM') AS month, COUNT(DISTINCT employee_id) AS active_employees
 FROM hour_entries GROUP BY 1 ORDER BY 1;
 
-GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly TO analyst;
+
+
+-- Round 4, step 6: the annual budget (operating accounts 3000-7999 by month and department, GL sign: costs positive, revenue negative). Written once, on 1 January
+-- (generators/budget.py), from the previous year's actuals and the roster, never from the year it describes. There is no budget for 2019 (founding year).
+CREATE TABLE IF NOT EXISTS budgets (
+    year            INTEGER NOT NULL,
+    month           INTEGER NOT NULL CHECK (month BETWEEN 1 AND 12),
+    account_number  INTEGER NOT NULL REFERENCES accounts(number),
+    department_id   INTEGER NOT NULL REFERENCES departments(id),
+    amount          NUMERIC(14, 2) NOT NULL,
+    PRIMARY KEY (year, month, account_number, department_id)
+);
+ALTER TABLE budgets ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON budgets;
+CREATE POLICY analyst_read_only ON budgets FOR SELECT TO analyst USING (true);
+
+-- budget against actual, per month, account and department (GL sign; variance = actual - budget, so for a cost a positive variance is an overspend and
+-- for revenue (negative) a negative variance is more revenue than planned). Rows exist where there is a budget or an actual.
+CREATE OR REPLACE VIEW v_budget_vs_actual WITH (security_invoker = true) AS
+WITH actual AS (
+    SELECT TO_CHAR(p.date, 'YYYY-MM') AS month, p.account_number, p.department_id, SUM(p.amount) AS actual_amount
+    FROM postings p
+    WHERE p.account_number BETWEEN 3000 AND 7999 AND p.department_id IS NOT NULL
+    GROUP BY 1, 2, 3
+), planned AS (
+    SELECT year || '-' || LPAD(month::text, 2, '0') AS month, account_number, department_id, amount AS budget_amount
+    FROM budgets
+)
+SELECT COALESCE(pl.month, ac.month) AS month,
+       COALESCE(pl.account_number, ac.account_number) AS account_number,
+       a.name AS account_name,
+       COALESCE(pl.department_id, ac.department_id) AS department_id,
+       d.name AS department_name,
+       COALESCE(pl.budget_amount, 0) AS budget_amount,
+       COALESCE(ac.actual_amount, 0) AS actual_amount,
+       COALESCE(ac.actual_amount, 0) - COALESCE(pl.budget_amount, 0) AS variance_amount,
+       CASE WHEN COALESCE(pl.budget_amount, 0) = 0 THEN NULL
+            ELSE ROUND((COALESCE(ac.actual_amount, 0) - pl.budget_amount) / ABS(pl.budget_amount) * 100, 2) END AS variance_pct
+FROM planned pl
+FULL OUTER JOIN actual ac ON ac.month = pl.month AND ac.account_number = pl.account_number AND ac.department_id = pl.department_id
+JOIN accounts a ON a.number = COALESCE(pl.account_number, ac.account_number)
+JOIN departments d ON d.id = COALESCE(pl.department_id, ac.department_id);
+
+GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly, v_budget_vs_actual TO analyst;

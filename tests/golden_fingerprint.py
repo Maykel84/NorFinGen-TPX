@@ -44,6 +44,16 @@ START = date(2019, 1, 1)
 PHASE1_TO_LEGACY_ACCOUNTS = {2930: 2710, 2600: 2740, 2770: 2700, 2940: 2930}
 
 
+def by_account(postings, remap=None) -> tuple:
+    """(account, amount) per account of a voucher, in order of first appearance. Since round 4 step 6 an expense account can be booked as several
+    lines (one per department/project); the older golden hashes pin the ACCOUNT TOTALS, which must not move (the split is pinned on its own)."""
+    totals: dict[int, float] = {}
+    for p in postings:
+        number = remap.get(p.account.number, p.account.number) if remap else p.account.number
+        totals[number] = round(totals.get(number, 0.0) + p.amount, 2)
+    return tuple(totals.items())
+
+
 def digest(rows) -> str:
     return hashlib.sha256("\n".join(sorted(json.dumps(r, default=str) for r in rows)).encode()).hexdigest()[:16]
 
@@ -53,6 +63,7 @@ def build(cutoff: date = CUTOFF) -> dict:
     cogs_month_net: dict[tuple[str, int], float] = {}  # (month, account) -> net COGS, whoever the supplier is
     opex_non_cogs = []
     otp_v = []
+    dim_rows = []  # round 4, step 6: payroll expense lines per (department, project)
     fx_rows = []  # round 4, step 5: the currency, rate and foreign amount of every Microsoft (USD) / Crayon (EUR) document
     credit_rows, schedule_rows, estate_rows = [], [], []  # round 4, step 4a: credit notes, payment schedules, claims in an estate
     asset_additions = []  # (date, cost) of the capitalised L05 invoices: the base of the depreciation
@@ -111,12 +122,17 @@ def build(cutoff: date = CUTOFF) -> dict:
         if should_generate_monthly_salary(year, month, cutoff):
             txn, vouchers = generate_monthly_salary(year, month)
             otp = pension_mod.otp_voucher(txn.date, pension_mod.otp_base(txn))  # round 4, step 2
+            otp_split = pension_mod.otp_voucher(txn.date, pension_mod.otp_base(txn), pension_mod.otp_base_by_employee(txn))
+            if otp_split is not None:
+                dim_rows.extend((otp_split.date.isoformat(), p.account.number, p.department.id if p.department else None,
+                                 p.project.id if p.project else None, p.amount) for p in otp_split.postings if p.account.number == 5420)
             if otp is not None:
-                otp_v.append((otp.date.isoformat(), otp.description, tuple((p.account.number, p.amount) for p in otp.postings)))
+                otp_v.append((otp.date.isoformat(), otp.description, by_account(otp.postings)))
             for v in vouchers:
-                salary_v.append((v.date.isoformat(), v.description, tuple((p.account.number, p.amount) for p in v.postings)))
-                salary_v_legacy.append((v.date.isoformat(), v.description, tuple(
-                    (PHASE1_TO_LEGACY_ACCOUNTS.get(p.account.number, p.account.number), p.amount) for p in v.postings)))
+                salary_v.append((v.date.isoformat(), v.description, by_account(v.postings)))
+                salary_v_legacy.append((v.date.isoformat(), v.description, by_account(v.postings, PHASE1_TO_LEGACY_ACCOUNTS)))
+                dim_rows.extend((v.date.isoformat(), p.account.number, p.department.id if p.department else None,
+                                 p.project.id if p.project else None, p.amount) for p in v.postings if p.account.number in (5000, 5099, 5400))
             for payslip in txn.payslips:
                 for spec in payslip.specifications:
                     if spec.wageType.id in (100, 260):  # Fast lønn + Feriepenger
@@ -159,6 +175,7 @@ def build(cutoff: date = CUTOFF) -> dict:
         "revenue_in_gl": round(gl_revenue, 2),
         "salary_vouchers": (len(salary_v_legacy), digest(salary_v_legacy)),  # accounts mapped back: the pre-phase-1 hash
         "salary_vouchers_phase1_accounts": (len(salary_v), digest(salary_v)),  # the real accounts (2930/2600/2770/2940)
+        "payroll_dimensions": (len(dim_rows), digest(dim_rows)),  # round 4, step 6: 5000/5099/5400/5420 per department and project (new, frozen)
         "hour_entries": (len(hours), digest(hours)),
         "revenue_net": round(sum(o[3] for o in orders)),
         "payroll_gross": round(gross),

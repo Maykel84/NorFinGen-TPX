@@ -16,11 +16,15 @@ from norfingen.seed.roster import employee_by_number
 
 
 def _posting(voucher, account_number):
-    return next(p for p in voucher.postings if p.account.number == account_number)
+    """The account's line of the voucher. Since round 4 step 6 a payroll expense account is booked once per department/project, so this returns one
+    posting with the SUM of all lines of the account (the totals are what these tests are about; the split is tested in test_round4_step6_dimensions)."""
+    lines = [p for p in voucher.postings if p.account.number == account_number]
+    first = next(iter(lines))
+    return first.model_copy(update={"amount": round(sum(p.amount for p in lines), 2)})
 
 
 def _posting_amount_or_zero(voucher, account_number):
-    return next((p.amount for p in voucher.postings if p.account.number == account_number), 0.0)
+    return round(sum(p.amount for p in voucher.postings if p.account.number == account_number), 2)
 
 
 def test_june_2022():

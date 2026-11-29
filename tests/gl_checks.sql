@@ -546,3 +546,63 @@ SELECT 'REG_B' AS test, ROUND(SUM(amount_excluding_vat_currency), 2) AS przychod
 FROM sales
 WHERE invoice_date <= DATE '2026-10-30'
 HAVING ABS(SUM(amount_excluding_vat_currency) - 213048512.23) > 1;
+
+-- T36 (runda 4, krok 6): wymiary dzial / projekt. PASS = 0 wierszy.
+--     (a) kazda linia wyniku operacyjnego (konta 3000-7999) ma dzial;
+--     (b) dzial wystepuje tylko na tych kontach (bilans i pozycje finansowe, podatek: bez dzialu);
+--     (c) projekt tylko na przychodzie (3000/3100) i na kosztach plac (5000, 5099, 5400, 5420).
+SELECT 'T36' AS test, 'a: konto ' || account_number || ' bez dzialu' AS warunek, COUNT(*) AS wartosc
+FROM gl WHERE account_number BETWEEN 3000 AND 7999 AND department_id IS NULL GROUP BY account_number
+UNION ALL
+SELECT 'T36', 'b: dzial na koncie ' || account_number, COUNT(*)
+FROM gl WHERE department_id IS NOT NULL AND account_number NOT BETWEEN 3000 AND 7999 GROUP BY account_number
+UNION ALL
+SELECT 'T36', 'c: projekt na koncie ' || account_number, COUNT(*)
+FROM gl WHERE project_id IS NOT NULL AND account_number NOT IN (3000, 3100, 5000, 5099, 5400, 5420) GROUP BY account_number;
+
+-- T37 (runda 4, krok 6): plac na dzialy. Dla kazdego miesiaca i dzialu konto 5000 = suma skladnika "Fast lonn" (typ 100) z list plac pracownikow tego
+--     dzialu (rozbicie po dzialach i projektach nie zmienia ani grosza). PASS = 0 wierszy.
+WITH pay AS (
+    SELECT TO_CHAR(st.date, 'YYYY-MM') AS month, e.department_id, SUM(ss.amount) AS amount
+    FROM salary_specifications ss
+    JOIN payslips ps ON ps.id = ss.payslip_id
+    JOIN salary_transactions st ON st.id = ps.transaction_id
+    JOIN employees e ON e.id = ps.employee_id
+    WHERE ss.wage_type_id = 100 GROUP BY 1, 2
+), led AS (
+    SELECT TO_CHAR(date, 'YYYY-MM') AS month, department_id, SUM(amount) AS amount FROM gl WHERE account_number = 5000 GROUP BY 1, 2
+)
+SELECT 'T37' AS test, '5000 ' || COALESCE(pay.month, led.month) || ' dzial ' || COALESCE(pay.department_id, led.department_id) AS warunek,
+       COALESCE(led.amount, 0) - COALESCE(pay.amount, 0) AS wartosc
+FROM pay FULL JOIN led ON led.month = pay.month AND led.department_id = pay.department_id
+WHERE ABS(COALESCE(led.amount, 0) - COALESCE(pay.amount, 0)) > 0.005;
+
+-- T38 (runda 4, krok 6): projekt na przychodzie. Linia 3000 (faktura i nota kredytowa) ma projekt DOKLADNIE wtedy, gdy klient faktury ma projekt, ktory
+--     juz sie zaczal w dniu faktury, i jest to projekt tego klienta. PASS = 0 wierszy.
+SELECT 'T38' AS test, 'voucher ' || r.voucher_number || ': projekt ' || r.project_id || ' nie nalezy do klienta' AS warunek, r.amount AS wartosc
+FROM gl r
+JOIN gl a ON a.voucher_number = r.voucher_number AND a.account_number = 1500
+JOIN projects pr ON pr.id = r.project_id
+WHERE r.account_number = 3000 AND r.project_id IS NOT NULL AND pr.customer_id <> a.customer_id
+UNION ALL
+SELECT 'T38', 'voucher ' || r.voucher_number || ': klient ma projekt, a przychod nie', r.amount
+FROM gl r
+JOIN gl a ON a.voucher_number = r.voucher_number AND a.account_number = 1500
+JOIN projects pr ON pr.customer_id = a.customer_id
+WHERE r.account_number = 3000 AND r.project_id IS NULL AND pr.start_date <= r.date;
+
+-- T39 (runda 4, krok 6): budzet. PASS = 0 wierszy.
+--     (a) nie ma budzetu na 2019 (rok zalozenia); (b) kazdy rok od 2020 do roku ostatniego vouchera ma budzet na wszystkie 12 miesiecy;
+--     (c) budzet tylko na kontach 3000-7999; (d) budzet przychodu (3000/3100) jest kredytem (ujemny) i tylko na Salg.
+SELECT 'T39' AS test, 'a: budzet za rok przed 2020' AS warunek, COUNT(*) AS wartosc FROM budgets WHERE year < 2020 HAVING COUNT(*) > 0
+UNION ALL
+SELECT 'T39', 'b: rok ' || y || ' ma budzet na ' || m || ' miesiecy', m
+FROM (SELECT y, COUNT(DISTINCT b.month) AS m
+      FROM generate_series(2020, (SELECT EXTRACT(YEAR FROM MAX(date))::int FROM vouchers)) y
+      LEFT JOIN budgets b ON b.year = y GROUP BY y) t
+WHERE m <> 12
+UNION ALL
+SELECT 'T39', 'c: budzet na koncie ' || account_number, COUNT(*) FROM budgets WHERE account_number NOT BETWEEN 3000 AND 7999 GROUP BY account_number
+UNION ALL
+SELECT 'T39', 'd: budzet przychodu dodatni lub nie na Salg', COUNT(*)
+FROM budgets WHERE account_number IN (3000, 3100) AND (amount >= 0 OR department_id <> 1) HAVING COUNT(*) > 0;

@@ -42,7 +42,7 @@ def test_gl_export_has_voucher_number_and_no_employee_id():
     assert "voucher_number" in columns and "employee_id" not in columns
     assert "v.id AS voucher_number" in QUERIES["Postingi_GL"] and "employee_id" not in QUERIES["Postingi_GL"]
     assert columns == ["date", "voucher_number", "voucher_type", "description", "account_number", "amount",
-                       "vat_amount", "customer_id", "supplier_id"]
+                       "vat_amount", "customer_id", "supplier_id", "department_id", "project_id"]
 
 
 def test_numbers_are_written_as_numbers_and_count_is_shown_with_two_decimals():

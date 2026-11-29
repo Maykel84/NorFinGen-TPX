@@ -51,7 +51,7 @@ def test_bi_views_use_security_invoker():
 
 
 def test_bi_views_granted_to_analyst():
-    assert "GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly TO analyst" in SCHEMA_SQL
+    assert "GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly, v_budget_vs_actual TO analyst" in SCHEMA_SQL
 
 
 def test_connection_test_script_never_takes_password_as_cli_arg():

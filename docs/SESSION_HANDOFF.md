@@ -1641,3 +1641,19 @@ Stan: 663 testy zielone, lokalna regeneracja do 2026-11-27, `tools/verify.py` 43
 - Testy: T35 (waluta/kurs/kwota, kwota platnosci, wycena odwrocona, roznice kursowe tylko u dostawcow walutowych), T8 pomija wycene i jej odwrocenie; golden `fx_terms` (461 dokumentow); `tests/test_round4_step5_currencies.py` (11).
 - Wynik lokalny: marze EBIT bez zmian; roznice kursowe rocznie ok. 8-54 tys. straty i 9-81 tys. zysku; wynik finansowy 2025-26 dodatni; minimum salda banku 829 589 (bylo 832 794); podatek 2022 298, 2023 62, 2024 36, 2025 442 tys. 14 voucherow wyceny/odwrocenia (2019-2025), 464 vouchery BANK z roznica kursowa.
 Ryzyka: numery voucherow znow sie przesuna (14 voucherow wstawionych w historie); cron po 2026-11-27 uzywa ostatniego kursu z pliku do czasu `tools/update_fx_rates.py` (uruchomic tuz przed regeneracja i przy kazdym wiekszym odstepie); wycena 2026-12-31 powstanie z crona; brak VAT zagranicznego / reverse charge.
+
+---
+
+## 2026-11-29 - runda 4, KROK 6: wymiary (dzial, projekt) i budzet (KOD GOTOWY LOKALNIE, PRODUKCJA NIETKNIETA)
+
+Decyzje uzytkownika: dzial na calym wyniku operacyjnym, projekt na przychodzie i placach, budzet z planu + odchylenia, cala historia 2019-2026.
+Stan: 677 testow zielonych, lokalna regeneracja do 2026-11-27 (ok. 1 min), `tools/verify.py` 47/47, `tests/verify_regeneration.py` 38/38, fingerprint `.local/fp_r4_6.txt`. NIE wdrozone na produkcje.
+- **Zadna kwota sie nie zmienila**: sumy miesieczne per konto (3036 komorek) = produkcja sprzed kroku, 0 roznic (`.local/cmp_dims.py`); 7713 voucherow jak przed krokiem; golden hashe kwot placowych (`salary_vouchers*`) nietkniete (`tests/golden_fingerprint.by_account` sumuje linie konta), nowy komponent `payroll_dimensions` (11848, 3a511ff938ec58ee).
+- `generators/dimensions.py` (czyste funkcje): reguly kont -> dzial (`ACCOUNT_DEPARTMENT`), `project_of_customer`, `allocate_cents` (rozbicie co do grosza), godziny na projektach z TEGO SAMEGO generatora godzin (`month_project_hours`, cache per miesiac), `bucket_postings` (place wedlug dzialu i projektu). Hook `apply_account_dimensions` w `repository._save_voucher` wypelnia dzial na liniach bez niego.
+- Place: `salary_generator` (5000, 5400, 5099) i `pension.otp_voucher(..., base_by_employee)` (5420) ksieguja linie per (dzial, projekt); przychod (`sales_voucher`, `credit_note`) niesie projekt klienta z dnia FAKTURY.
+- Schemat: `postings.project_id`; UNIQUE (voucher_id, account_number, amount) zastapione indeksem `postings_dedupe` z dzialem i projektem (bez tego rozbicie po cichu gubiloby identyczne linie przez ON CONFLICT DO NOTHING); tabela `budgets`, widok `v_budget_vs_actual`; `budgets` w TRUNCATE obu skryptow regeneracji.
+- Budzet: `generators/budget.py`, krok 0b w `process_day` (1 stycznia, od 2020), z ksiag poprzedniego roku (`repository.get_dimension_actuals`) i rostera; plany wzrostu przychodu to stale `REVENUE_GROWTH_PLAN`; place z rostera (3 % podwyzki od lipca), reszta = ten sam miesiac rok wczesniej + 3 %; bez 7830 i 6015. Przychod: budzet 16.41 / 20.11 / 23.75 / 28.43 / 35.00 / 39.55 mln vs wykonanie 17.49 / 19.80 / 23.30 / 29.66 / 34.40 / 39.80 (2020-2025).
+- Eksport: `Postingi_GL` + `department_id`, `project_id` (na koncu); nowy arkusz `Budzet_vs_wykonanie` (CSV/Excel/API). Testy: T36-T39, `tests/test_round4_step6_dimensions.py` (14).
+Ryzyka: numery voucherow NIE zmieniaja sie (rozbicie dotyczy linii, nie voucherow), za to liczba linii w `postings` rosnie z ok. 20 tys. do 31,6 tys.; dashboard liczacy linie lub sumujacy `Postingi_GL` bez filtra konta musi nadal dzialac (kwoty te same); `v_budget_vs_actual` jest dopisany do GRANT dla `analyst` (nowa regeneracja produkcji zalozy tabele i widok przez ensure_schema).
+Nastepne: regeneracja produkcji dla kroku 6 (po zgodzie: commit, daily.yml wylaczony, klapa + zasilacz, backup), prompt dla dashboardu pod krok 6, potem 4b (dirty).
+

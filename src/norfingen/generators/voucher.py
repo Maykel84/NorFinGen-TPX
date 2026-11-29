@@ -79,7 +79,8 @@ class Posting(BaseModel):
     customer: Optional[TripletexRef] = None  # required for account 1500 (AR aging)
     supplier: Optional[TripletexRef] = None  # required for account 2400 (AP aging)
     employee: Optional[TripletexRef] = None  # employee card for payroll liabilities 2930/2600 (not populated today)
-    department: Optional[TripletexRef] = None  # for accounts 5000/5400/3000/3100 (departmental reports)
+    department: Optional[TripletexRef] = None  # every operating line 3000-7999 carries one (generators/dimensions.py, round 4 step 6)
+    project: Optional[TripletexRef] = None  # revenue of a customer with a project, and the labour cost booked on project hours
     url: Optional[str] = None
 
     @computed_field  # type: ignore[misc]

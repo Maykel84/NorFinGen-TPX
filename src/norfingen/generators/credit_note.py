@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.dimensions import revenue_project
 from norfingen.generators.sales_voucher import (
     ACCOUNT_OUTPUT_VAT,
     ACCOUNT_RECEIVABLES,
@@ -101,6 +102,7 @@ def build_credit_note_voucher(order: Order, note: CreditNote) -> Voucher:
     postings = [
         Posting(
             date=day, account=acct(ACCOUNT_SALES_REVENUE), amount=note.net_amount, department=order.department,
+            project=revenue_project(order),
             vatType=SALES_VAT_TYPE_REF if note.vat_amount else None, vatAmount=-note.vat_amount or None,
         ),
     ]

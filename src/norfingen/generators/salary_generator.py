@@ -48,6 +48,7 @@ current month's gross pay and to the previous year's feriepenger basis.
 
 from __future__ import annotations
 
+from norfingen.generators.dimensions import bucket_postings
 from norfingen.generators.voucher import Posting, Voucher, VoucherType, acct, assert_voucher_valid
 from norfingen.models.base import TripletexRef
 from norfingen.models.salary import (
@@ -114,6 +115,10 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
     salary_total = feriepenger_drawdown_total = 0.0  # DR 5000 / DR 2940 (June only)
     netto_total = skattetrekk_total = aga_total = 0.0
     provision_total = 0.0  # DR 5099, every month
+    # round 4, step 6: the same three P&L amounts per employee, so they can be booked per department and project (generators/dimensions.py)
+    salary_by_employee: dict[int, float] = {}
+    aga_by_employee: dict[int, float] = {}
+    provision_by_employee: dict[int, float] = {}
 
     transaction = SalaryTransaction(date=pay_date, year=year, month=month)
 
@@ -135,6 +140,7 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
             netto = june_salary.total_brutto - skattetrekk
 
             salary_total += june_salary.gross_salary
+            salary_by_employee[numeric_id(employee.number)] = june_salary.gross_salary
             feriepenger_drawdown_total += june_salary.feriepenger
             # AGA only on the gap (regular, currently-earned salary) —
             # NOT on the feriepenger portion, whose AGA was already accrued
@@ -158,6 +164,7 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
             skattetrekk = calc_skattetrekk(brutto)
             netto = calc_netto(brutto, skattetrekk)
             salary_total += brutto
+            salary_by_employee[numeric_id(employee.number)] = brutto
             aga_this_employee = calc_aga(brutto)
             specifications.append(
                 SalarySpecification(wageType=WAGE_TYPE_FAST_LONN, description="Fast lønn", amount=brutto)
@@ -175,6 +182,8 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
         skattetrekk_total += skattetrekk
         aga_total += aga_this_employee
         provision_total += feriepenger_provision
+        aga_by_employee[numeric_id(employee.number)] = aga_this_employee
+        provision_by_employee[numeric_id(employee.number)] = feriepenger_provision
 
         payslips.append(
             Payslip(
@@ -191,7 +200,7 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
 
     payroll_voucher_postings = []
     if salary_total:
-        payroll_voucher_postings.append(Posting(date=pay_date, account=acct(5000), amount=round(salary_total, 2)))
+        payroll_voucher_postings.extend(bucket_postings(pay_date, 5000, salary_by_employee, round(salary_total, 2), year, month))
     if feriepenger_drawdown_total:
         payroll_voucher_postings.append(Posting(date=pay_date, account=acct(ACCOUNT_FERIEPENGER_LIABILITY), amount=round(feriepenger_drawdown_total, 2)))
     payroll_voucher_postings.append(Posting(date=pay_date, account=acct(ACCOUNT_SKYLDIG_LONN), amount=-round(netto_total, 2)))
@@ -213,7 +222,7 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
         description=f"Arbeidsgiveravgift (lønn + avsetning feriepenger) {month_label}",
         voucherType=VoucherType.SALARY,
         postings=[
-            Posting(date=pay_date, account=acct(5400), amount=round(aga_total, 2)),
+            *bucket_postings(pay_date, 5400, aga_by_employee, round(aga_total, 2), year, month),
             Posting(date=pay_date, account=acct(ACCOUNT_SKYLDIG_AGA), amount=-round(aga_total, 2)),
         ],
     )
@@ -225,7 +234,7 @@ def generate_monthly_salary(year: int, month: int) -> tuple[SalaryTransaction, l
         description=f"Avsetning feriepenger {month_label}",
         voucherType=VoucherType.SALARY,
         postings=[
-            Posting(date=pay_date, account=acct(5099), amount=round(provision_total, 2)),
+            *bucket_postings(pay_date, 5099, provision_by_employee, round(provision_total, 2), year, month),
             Posting(date=pay_date, account=acct(ACCOUNT_FERIEPENGER_LIABILITY), amount=-round(provision_total, 2)),
         ],
     )

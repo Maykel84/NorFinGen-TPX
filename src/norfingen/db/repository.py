@@ -31,6 +31,7 @@ import psycopg2
 logger = logging.getLogger("norfingen.repository")
 
 from norfingen.config import settings
+from norfingen.generators.dimensions import apply_account_dimensions
 from norfingen.generators.bank_transaction_generator import OVERDUE_PAYMENT_DELAY_DAYS
 from norfingen.generators.voucher import Voucher, VoucherType
 from norfingen.models.bank_transaction import BankTransaction, BankTransactionType
@@ -558,13 +559,14 @@ def _save_voucher(cur, voucher: Voucher) -> int:
         (voucher.date, voucher.description),
     )
 
+    apply_account_dimensions(voucher)  # round 4, step 6: the department of every operating line that has none yet
     for posting in voucher.postings:
         cur.execute(
             """INSERT INTO postings
                    (voucher_id, date, description, account_number, amount, currency,
-                    vat_type_id, vat_amount, customer_id, supplier_id, employee_id, department_id)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-               ON CONFLICT (voucher_id, account_number, amount) DO NOTHING""",
+                    vat_type_id, vat_amount, customer_id, supplier_id, employee_id, department_id, project_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (voucher_id, account_number, amount, COALESCE(department_id, 0), COALESCE(project_id, 0)) DO NOTHING""",
             (
                 voucher_id,
                 posting.date,
@@ -578,6 +580,7 @@ def _save_voucher(cur, voucher: Voucher) -> int:
                 _ref_id(posting.supplier),
                 _ref_id(posting.employee),
                 _ref_id(posting.department),
+                _ref_id(posting.project),
             ),
         )
 
@@ -853,6 +856,39 @@ def get_asset_additions(up_to: date) -> list[tuple[date, float]]:
         rows = [(d, round(float(a), 2)) for d, a in cur.fetchall()]
     conn.commit()
     return rows
+
+
+def get_dimension_actuals(year: int) -> dict[tuple[int, int, int], float]:
+    """The operating ledger (accounts 3000-7999) of one calendar year by (month, account, department), in the ledger's sign. Lines without a
+    department are left out. The input of generators/budget.py on 1 January of the next year."""
+    conn = get_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT EXTRACT(MONTH FROM date)::int, account_number, department_id, SUM(amount)
+               FROM postings
+               WHERE date >= %s AND date < %s AND account_number BETWEEN 3000 AND 7999 AND department_id IS NOT NULL
+               GROUP BY 1, 2, 3""",
+            (date(year, 1, 1), date(year + 1, 1, 1)),
+        )
+        rows = {(m, a, d): round(float(x), 2) for m, a, d, x in cur.fetchall()}
+    conn.commit()
+    return rows
+
+
+def save_budget(rows) -> int:
+    """Writes a year's budget. Idempotent and never revised: an existing (year, month, account, department) row is left as it is."""
+    conn = get_connection()
+    count = 0
+    with conn.cursor() as cur:
+        for row in rows:
+            cur.execute(
+                """INSERT INTO budgets (year, month, account_number, department_id, amount) VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (year, month, account_number, department_id) DO NOTHING""",
+                (row.year, row.month, row.account_number, row.department_id, row.amount),
+            )
+            count += cur.rowcount
+    conn.commit()
+    return count
 
 
 def get_credit_total(account_number: int, start: date, end: date) -> float:

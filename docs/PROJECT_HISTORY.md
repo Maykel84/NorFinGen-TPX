@@ -151,6 +151,12 @@ prints PASS/FAIL for every ledger invariant (all of `tests/gl_checks.sql`) and f
 report (vouchers without lines, unbalanced vouchers by count and by sum, invoices without lines, P&L = ledger in every month) and
 writes `docs/verify_<date>.md`. On the data of 2026-11-24 it reports 31/31 PASS.
 
+Step 6 is done in code and checked locally (decision of 2026-11-29): analytical dimensions and a budget. Every operating posting (accounts 3000-7999) carries a
+department by an account rule (revenue Salg, delivery cost Leveranse/Teknologi, selling cost Salg, overhead on the administration centre Okonomi) and the payroll is booked
+per department of the people paid; revenue carries the customer's project, and an employee's labour cost is spread over the projects they logged hours on (about 23 % of the
+payroll). No amount moved (3036 account-month cells identical to production). A yearly budget (2020-2026, no 2019) is written on 1 January from the previous year and the roster and
+compared with the ledger in `v_budget_vs_actual` / the sheet `Budzet_vs_wykonanie`. Ledger checks: 47 (new: T36 dimensions, T37 payroll by department, T38 project on revenue, T39 budget).
+
 ## Current state
 
 Latest tag `v5.13-faza7c-major-incidents`, with the data-safety audit

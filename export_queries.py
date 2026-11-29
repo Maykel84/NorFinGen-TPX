@@ -211,8 +211,17 @@ QUERIES = {
     "Postingi_GL": """
         SELECT v.date, v.id AS voucher_number, v.voucher_type, v.description,
                p.account_number, p.amount,
-               p.vat_amount, p.customer_id, p.supplier_id
+               p.vat_amount, p.customer_id, p.supplier_id,
+               p.department_id, p.project_id
         FROM vouchers v JOIN postings p ON p.voucher_id = v.id
         ORDER BY v.date, v.id
+    """,
+    # Round 4, step 6: the annual budget against the actual ledger, per month, operating account and department (GL sign: cost positive, revenue
+    # negative; variance = actual - budget). The view v_budget_vs_actual; there is no budget for 2019.
+    "Budzet_vs_wykonanie": """
+        SELECT month, account_number, account_name, department_id, department_name,
+               budget_amount, actual_amount, variance_amount, variance_pct
+        FROM v_budget_vs_actual
+        ORDER BY month, account_number, department_id
     """,
 }
