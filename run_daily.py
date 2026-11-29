@@ -67,6 +67,8 @@ from norfingen.db.repository import (  # noqa: E402
     get_asset_additions,
     get_credit_total,
     get_estate_claim_orders,
+    get_open_foreign_items,
+    get_voucher_by_description,
     get_orders_for_payment_window,
     get_orders_to_write_off,
     get_results_before_tax_by_year,
@@ -91,6 +93,13 @@ from norfingen.db.repository import (  # noqa: E402
 from norfingen.generators.backfill import FOUNDING_CAPITAL_DATE, founding_capital_voucher  # noqa: E402
 from norfingen.generators.owner_loan import loan_drawdown_voucher, loan_service_voucher  # noqa: E402
 from norfingen.generators.write_off import build_write_off_voucher  # noqa: E402
+from norfingen.generators.fx_revaluation import (  # noqa: E402
+    reversal_date,
+    reversal_description,
+    reversal_voucher,
+    revaluation_description,
+    revaluation_voucher,
+)
 from norfingen.generators.credit_note import build_credit_note_voucher, credit_note_for  # noqa: E402
 from norfingen.generators.depreciation import depreciation_voucher  # noqa: E402
 from norfingen.generators.income_tax import advance_tax_payment_voucher, instalment_dates, tax_voucher  # noqa: E402
@@ -271,6 +280,17 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
         otp_payment = otp_payment_voucher(target_date, get_credit_total(ACCOUNT_PENSION_LIABILITY, quarter[0], quarter[1]))
         if otp_payment is not None:
             save_all(otp_payment)
+
+    # 8b. Waluty (runda 4, krok 5): 31.12 wycena otwartych zobowiazan USD/EUR po kursie zamkniecia, a w pierwszym dniu roboczym stycznia jej odwrocenie
+    #     (pozniejsza platnosc porownuje sie z kwota ORYGINALNIE zaksiegowana). PRZED podatkiem: wynik roku zawiera roznice kursowe.
+    if (month, day) == (12, 31):
+        revaluation = revaluation_voucher(target_date, get_open_foreign_items(target_date))
+        if revaluation is not None:
+            save_all(revaluation)
+    elif target_date == reversal_date(date(year - 1, 12, 31)):
+        original = get_voucher_by_description(date(year - 1, 12, 31), revaluation_description(date(year - 1, 12, 31)))
+        if original is not None:
+            save_all(reversal_voucher(date(year - 1, 12, 31), original))
 
     # 9. Podatek dochodowy 22 % (runda 4, krok 2): rezerwa 31.12 (NA KOŃCU dnia: wynik roku musi już zawierać wszystkie
     #    vouchery tego dnia) i dwie równe raty zaliczki 15.02 i 15.04 roku następnego. Tylko w te dni czytamy wyniki roczne.

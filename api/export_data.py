@@ -64,12 +64,12 @@ _COLUMNS: dict[str, list[str]] = {
     "Faktury_zakupu": [
         "invoice_number", "supplier_id", "invoice_date", "payment_due_date",
         "supplier_name", "postal_code", "amount_excluding_vat_currency",
-        "vat_amount_currency", "amount_currency", "status",
+        "vat_amount_currency", "amount_currency", "status", "currency", "foreign_amount", "exchange_rate",
     ],
     "Zobowiazania_COGS": [
         "payable_id", "accrual_date", "payment_due_date", "account_number", "supplier_id",
         "supplier_name", "description", "amount_excluding_vat_currency", "vat_amount_currency", "amount_currency",
-        "status", "paid_date",
+        "status", "paid_date", "currency", "foreign_amount", "exchange_rate", "paid_amount_nok",
     ],
     "Rozliczenia_MVA": [
         "term", "period_start", "period_end", "output_vat", "input_vat", "balance",
@@ -221,7 +221,10 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
                    si.amount_excluding_vat_currency,
                    si.vat_amount_currency,
                    si.amount_currency,
-                   si.status
+                   si.status,
+                   si.currency,
+                   si.foreign_amount,
+                   si.exchange_rate
             FROM supplier_invoices si
             JOIN suppliers s ON s.id = si.supplier_id
             WHERE si.invoice_date BETWEEN $1 AND $2
@@ -234,7 +237,8 @@ def _queries(date_from: date, date_to: date) -> dict[str, tuple[str, list]]:
             SELECT cp.id AS payable_id, cp.accrual_date, cp.payment_due_date,
                    cp.account_number, cp.supplier_id, s.name AS supplier_name,
                    cp.description, cp.amount_excluding_vat_currency, cp.vat_amount_currency, cp.amount_currency, cp.status,
-                   b.date AS paid_date
+                   b.date AS paid_date,
+                   cp.currency, cp.foreign_amount, cp.exchange_rate, b.amount AS paid_amount_nok
             FROM cogs_payables cp
             JOIN suppliers s ON s.id = cp.supplier_id
             LEFT JOIN bank_transactions b ON b.cogs_payable_id = cp.id AND b.transaction_type = 'OUTGOING'

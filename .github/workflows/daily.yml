@@ -23,6 +23,12 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      # Runda 4, krok 5: dokumenty Microsoft (USD) i Crayon (EUR) ksiegowane sa po kursie Norges Bank z dnia poprzedniego. Plik kursow w repo konczy sie
+      # na dniu ostatniej regeneracji; ten krok dopisuje (tylko w runnerze, nic nie jest commitowane) kursy z dni, ktore minely od tamtej pory.
+      # Kursy sa dopisywane, nigdy nie zmieniane, wiec kazdy przebieg widzi te same kursy co poprzednie.
+      - name: Extend the Norges Bank exchange rates
+        run: python tools/update_fx_rates.py
+
       - name: Run daily generation
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}

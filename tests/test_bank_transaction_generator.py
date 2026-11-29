@@ -7,6 +7,7 @@ from norfingen.generators.bank_transaction_generator import (
     generate_daily_bank_transactions,
 )
 from norfingen.generators.credit_note import credit_note_for
+from norfingen.generators.fx import FOREIGN_SUPPLIER_IDS
 from norfingen.generators.order_generator import generate_monthly_orders
 from norfingen.generators.payment_schedule import payment_schedule
 from norfingen.generators.supplier_invoice_generator import generate_monthly_supplier_invoices
@@ -57,7 +58,8 @@ def test_incoming_payment_matches_order_gross_amount():
 
 def test_outgoing_payment_matches_supplier_invoice_gross_amount():
     invoices = generate_monthly_supplier_invoices(2024, 1)
-    invoice = invoices[0]
+    # round 4, step 5: Microsoft (L01) is invoiced in USD and paid at another rate, so this test is about a supplier invoiced in NOK
+    invoice = next(i for i in invoices if i.supplier.id not in FOREIGN_SUPPLIER_IDS)
 
     transaction, voucher = build_outgoing_payment(invoice)
 
@@ -66,7 +68,7 @@ def test_outgoing_payment_matches_supplier_invoice_gross_amount():
     assert transaction.supplier_id == invoice.supplier.id
     assert transaction.account_from == 1910
     assert transaction.account_to == 2400
-    assert transaction.date == invoice.paymentDueDate
+    assert transaction.date == next_working_day(invoice.paymentDueDate)
 
     assert voucher.validate_balance()
     dr = next(p for p in voucher.postings if p.account.number == 2400)

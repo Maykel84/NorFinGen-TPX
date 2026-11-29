@@ -197,9 +197,12 @@ def main() -> int:
     check("COGS payable is PAID <=> it has an OUTGOING payment", local.one(
         """select count(*) from cogs_payables cp where (cp.status='PAID') <>
            exists (select 1 from bank_transactions b where b.cogs_payable_id=cp.id and b.transaction_type='OUTGOING')""") == 0)
-    check("COGS payments: working day, on/after the due date, exactly the payable amount, one per payable", local.one(
+    check("COGS payments: working day, on/after the due date, exactly the payable amount (a USD / EUR payable: the foreign amount at the rate of the day before payment, T35), one per payable", local.one(
         """select count(*) from bank_transactions b join cogs_payables cp on cp.id=b.cogs_payable_id
-           where extract(isodow from b.date) in (6,7) or b.date < cp.payment_due_date or b.amount <> cp.amount_currency""") == 0
+           where extract(isodow from b.date) in (6,7) or b.date < cp.payment_due_date
+              or (cp.currency is null and b.amount <> cp.amount_currency)
+              or (cp.currency is not null and abs(b.amount - cp.foreign_amount * (select nok_per_unit from ref_currencies r where r.currency=cp.currency
+                    and r.rate_date=(select max(rate_date) from ref_currencies where currency=cp.currency and rate_date < b.date))) > 0.011)""") == 0
         and local.one("select count(*) from (select cogs_payable_id from bank_transactions where cogs_payable_id is not null group by 1 having count(*)>1) t") == 0)
     check("no COGS payable still UNPAID although its (shifted) due date has passed", local.one(
         """select count(*) from cogs_payables where status='UNPAID' and payment_due_date + (case extract(isodow from payment_due_date)

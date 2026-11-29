@@ -21,6 +21,7 @@ from datetime import date, timedelta
 from norfingen.generators.backfill import months_range
 from norfingen.generators.hours_generator import generate_daily_hours, is_working_day
 from norfingen.generators.opex_generator import cogs_payable_for, generate_monthly_opex
+from norfingen.generators import fx as fx_mod
 from norfingen.generators.credit_note import credit_note_for
 from norfingen.generators.order_generator import generate_monthly_orders
 from norfingen.generators.payment_schedule import payment_schedule
@@ -52,6 +53,7 @@ def build(cutoff: date = CUTOFF) -> dict:
     cogs_month_net: dict[tuple[str, int], float] = {}  # (month, account) -> net COGS, whoever the supplier is
     opex_non_cogs = []
     otp_v = []
+    fx_rows = []  # round 4, step 5: the currency, rate and foreign amount of every Microsoft (USD) / Crayon (EUR) document
     credit_rows, schedule_rows, estate_rows = [], [], []  # round 4, step 4a: credit notes, payment schedules, claims in an estate
     asset_additions = []  # (date, cost) of the capitalised L05 invoices: the base of the depreciation
     gross = 0.0
@@ -79,6 +81,9 @@ def build(cutoff: date = CUTOFF) -> dict:
         for i in generate_monthly_supplier_invoices(year, month):
             if is_date_generatable(i.invoiceDate, cutoff):
                 invoices.append((i.invoiceNumber, i.invoiceDate.isoformat(), round(i.amountCurrency, 2)))
+                terms = fx_mod.foreign_terms(i.supplier.id, round(i.amountCurrency, 2), i.invoiceDate)
+                if terms is not None:
+                    fx_rows.append(("invoice", i.supplier.id, i.invoiceDate.isoformat(), terms.currency, terms.rate, terms.amount))
                 if i.invoiceNumber.startswith("L05-") and i.amountExcludingVatCurrency >= 30_000.0:
                     asset_additions.append((i.invoiceDate, round(i.amountExcludingVatCurrency, 2)))
         for v in generate_monthly_opex(year, month):
@@ -89,6 +94,10 @@ def build(cutoff: date = CUTOFF) -> dict:
                 opex_net.append((v.description, tuple((p.account.number, p.amount) for p in v.postings
                                                        if p.amount > 0 and p.account.number != 2710)))
                 payable = cogs_payable_for(v)  # phase 4
+                if payable is not None:
+                    terms = fx_mod.foreign_terms(payable.supplier_id, payable.amount_currency, payable.accrual_date)
+                    if terms is not None:
+                        fx_rows.append(("cogs", payable.supplier_id, payable.accrual_date.isoformat(), terms.currency, terms.rate, terms.amount))
                 if payable is None:
                     opex_non_cogs.append((v.date.isoformat(), v.description, tuple((p.account.number, p.amount) for p in v.postings)))
                 if payable is not None:
@@ -141,6 +150,7 @@ def build(cutoff: date = CUTOFF) -> dict:
         "cogs_month_net_totals": (len(cogs_month_net), digest(sorted(cogs_month_net.items()))),
         "opex_non_cogs": (len(opex_non_cogs), digest(opex_non_cogs)),
         "otp_vouchers": (len(otp_v), digest(otp_v)),  # round 4, step 2: 2 % of the gross pay, Dr 5420 / Cr 2950 (new, frozen)
+        "fx_terms": (len(fx_rows), digest(fx_rows)),  # round 4, step 5: currency, Norges Bank rate and foreign amount per document (new, frozen)
         "credit_notes": (len(credit_rows), digest(credit_rows)),  # round 4, step 4a (new, frozen)
         "payment_schedules": (len(schedule_rows), digest(schedule_rows)),  # round 4, step 4a: every instalment, with interest (new, frozen)
         "estate_claims": (len(estate_rows), digest(estate_rows)),  # round 4, step 4a: write-offs that lodge a claim in an estate (new, frozen)

@@ -44,6 +44,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.fx import ACCOUNT_FX_GAIN, ACCOUNT_FX_LOSS, foreign_terms, settlement_nok
 from norfingen.generators.payment_schedule import OVERDUE_INTENT_DELAY_DAYS, Instalment, payment_schedule
 from norfingen.generators.sales_voucher import order_gross_amount
 from norfingen.generators.write_off import estate_claim_amount, estate_dividend_date
@@ -223,13 +224,32 @@ def generate_daily_bank_transactions(
     return results
 
 
+def _supplier_payment_postings(payment_date: date, booked: float, supplier, foreign) -> tuple[float, list[Posting]]:
+    """(cash paid in NOK, postings) of a supplier payment. In NOK it is the plain Dr 2400 / Cr 1910. A document of a foreign supplier
+    (generators/fx.py) is paid in the foreign amount at the rate of the day before the payment: the bank moves that NOK, 2400 is cleared by what
+    was BOOKED, and the difference is the realised exchange difference (a loss Dr 8160, a gain Cr 8060) - round 4, step 5."""
+    paid = booked if foreign is None else settlement_nok(foreign, payment_date)
+    postings = [
+        Posting(date=payment_date, account=acct(ACCOUNT_LEVERANDORGJELD), amount=booked, supplier=supplier),
+        Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=-paid, supplier=supplier),
+    ]
+    difference = round(paid - booked, 2)
+    if difference > 0:
+        postings.append(Posting(date=payment_date, account=acct(ACCOUNT_FX_LOSS), amount=difference, supplier=supplier))
+    elif difference < 0:
+        postings.append(Posting(date=payment_date, account=acct(ACCOUNT_FX_GAIN), amount=difference, supplier=supplier))
+    return paid, postings
+
+
 def build_outgoing_payment(invoice: SupplierInvoice) -> tuple[BankTransaction, Voucher]:
     """The company pays a purchase invoice (SupplierInvoice) — a bank
     account outflow. date = invoice.paymentDueDate, moved to the next working
     day when it falls on a weekend (the bank books on business days only)."""
     assert invoice.paymentDueDate is not None, "A SupplierInvoice without paymentDueDate does not generate a payment"
-    amount = round(invoice.amountCurrency, 2)
+    booked = round(invoice.amountCurrency, 2)
     payment_date = next_working_day(invoice.paymentDueDate)
+    amount, postings = _supplier_payment_postings(
+        payment_date, booked, invoice.supplier, foreign_terms(invoice.supplier.id, booked, invoice.invoiceDate))
 
     transaction = BankTransaction(
         date=payment_date,
@@ -246,10 +266,7 @@ def build_outgoing_payment(invoice: SupplierInvoice) -> tuple[BankTransaction, V
         date=payment_date,
         description=f"Utbetaling {invoice.invoiceNumber}",
         voucherType=VoucherType.BANK,
-        postings=[
-            Posting(date=payment_date, account=acct(ACCOUNT_LEVERANDORGJELD), amount=amount, supplier=invoice.supplier),
-            Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=-amount, supplier=invoice.supplier),
-        ],
+        postings=postings,
     )
     assert_voucher_valid(voucher)
     return transaction, voucher
@@ -260,9 +277,11 @@ def build_cogs_payment(payable: CogsPayable) -> tuple[BankTransaction, Voucher]:
     due date moved to the next working day. Same shape as build_outgoing_payment for a purchase invoice; the supplier
     dimension on 2400 is the one the accrual put there, so the ageing clears per supplier."""
     assert payable.id is not None, "build_cogs_payment: payable.id must be a real ID from the database"
-    amount = round(payable.amount_currency, 2)
+    booked = round(payable.amount_currency, 2)
     payment_date = next_working_day(payable.payment_due_date)
     supplier = TripletexRef(id=payable.supplier_id)
+    amount, postings = _supplier_payment_postings(
+        payment_date, booked, supplier, foreign_terms(payable.supplier_id, booked, payable.accrual_date))
 
     transaction = BankTransaction(
         date=payment_date,
@@ -278,10 +297,7 @@ def build_cogs_payment(payable: CogsPayable) -> tuple[BankTransaction, Voucher]:
         date=payment_date,
         description=f"Utbetaling {payable.description}",
         voucherType=VoucherType.BANK,
-        postings=[
-            Posting(date=payment_date, account=acct(ACCOUNT_LEVERANDORGJELD), amount=amount, supplier=supplier),
-            Posting(date=payment_date, account=acct(ACCOUNT_BANK), amount=-amount, supplier=supplier),
-        ],
+        postings=postings,
     )
     assert_voucher_valid(voucher)
     return transaction, voucher

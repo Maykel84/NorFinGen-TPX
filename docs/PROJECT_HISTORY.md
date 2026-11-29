@@ -138,6 +138,14 @@ Ledger checks: 42 (new: T30 credit notes, T31 receipts, T32 lateness 10-15 % and
 T20 and T22 rewritten for notes, instalments and claims). Not modelled: a credit note after the payment (a refund), reminder fees,
 interest on the instalment balance of an invoice that is credited.
 
+Step 5 is done in code and checked locally (decision of 2026-11-29: prices stay in NOK, only the documents of two suppliers get a currency).
+Microsoft Norge invoices in USD and Crayon in EUR, with the REAL Norges Bank daily rate of the business day before the booking day
+(`ref_currencies`, 1997 days, 2018-12 to 2026-11); the NOK amounts, the margins and every total are unchanged. A foreign document is paid in the foreign amount at the
+rate of the day before the payment day, and the difference to the booked amount is the realised exchange difference (8160 loss, 8060 gain, below EBIT; 8-81 tys. NOK a year each
+way); at every 31 December the open foreign liabilities are revalued to the closing rate and the entry is reversed on the first working day of January. EBIT margins are untouched
+(-37.8 / 10.6 / 9.6 / 6.4 / 1.1 / 0.7 / 4.9 / 6.7 %); tax and the bank balance move slightly (bank minimum 829 589). Ledger checks: 43 (new: T35 currencies; T8 knows the year-end
+revaluation). Not modelled: foreign VAT / reverse charge.
+
 Step 1 is done: `tools/verify.py`, a read-only script (it runs against production as safely as against a local database) that
 prints PASS/FAIL for every ledger invariant (all of `tests/gl_checks.sql`) and for the data-quality fields of an ERP quality
 report (vouchers without lines, unbalanced vouchers by count and by sum, invoices without lines, P&L = ledger in every month) and

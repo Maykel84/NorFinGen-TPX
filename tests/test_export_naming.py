@@ -87,7 +87,8 @@ def test_cogs_liabilities_have_their_own_export_sheet():
     assert "Zobowiazania_COGS" in QUERIES
     columns = ("payable_id", "accrual_date", "payment_due_date", "account_number", "supplier_id", "supplier_name",
                "description", "amount_excluding_vat_currency", "vat_amount_currency", "amount_currency",
-               "status", "paid_date")  # amount_currency is GROSS since the audit of 2026-11-16 (phase 2)
+               "status", "paid_date",  # amount_currency is GROSS since the audit of 2026-11-16 (phase 2)
+               "currency", "foreign_amount", "exchange_rate", "paid_amount_nok")  # round 4, step 5, appended
     assert list(_COLUMNS["Zobowiazania_COGS"]) == list(columns)
     for column in columns:
         assert column in QUERIES["Zobowiazania_COGS"], column

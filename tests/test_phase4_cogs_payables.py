@@ -13,6 +13,7 @@ from datetime import date, timedelta
 import pytest
 
 from norfingen.generators.backfill import months_range
+from norfingen.generators.fx import foreign_terms, settlement_nok
 from norfingen.generators.bank_transaction_generator import build_cogs_payment, generate_daily_bank_transactions
 from norfingen.generators.opex_generator import cogs_payable_for, cogs_payment_due_date, generate_monthly_opex, split_cogs
 from norfingen.models.bank_transaction import BankTransactionType
@@ -79,7 +80,13 @@ def test_the_payment_clears_the_liability_to_the_cent_per_supplier():
         assert transaction.date == next_working_day(payable.payment_due_date) >= payable.payment_due_date
         assert is_working_day(transaction.date)
         by_account = {p.account.number: p.amount for p in bank_voucher.postings}
-        assert by_account == {2400: payable.amount_currency, 1910: -payable.amount_currency}
+        terms = foreign_terms(payable.supplier_id, payable.amount_currency, payable.accrual_date)
+        if terms is None:
+            assert by_account == {2400: payable.amount_currency, 1910: -payable.amount_currency}
+        else:  # round 4, step 5: Microsoft (USD) / Crayon (EUR) are paid at the rate of the day before the payment; 2400 still clears by the booked amount
+            paid = settlement_nok(terms, transaction.date)
+            assert by_account[2400] == payable.amount_currency and by_account[1910] == -paid == -transaction.amount
+            assert round(by_account.get(8160, 0.0) + by_account.get(8060, 0.0), 2) == round(paid - payable.amount_currency, 2)
         assert bank_voucher.validate_balance() and bank_voucher.date == transaction.date
         for p in (*voucher.postings, *bank_voucher.postings):
             if p.account.number == 2400:

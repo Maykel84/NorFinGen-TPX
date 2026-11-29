@@ -518,6 +518,30 @@ CREATE POLICY analyst_read_only ON credit_notes FOR SELECT TO analyst USING (tru
 -- A customer can pay one invoice in two instalments: several INCOMING rows per order_id (UNIQUE is per date).
 ALTER TABLE bank_transactions ADD COLUMN IF NOT EXISTS interest_amount NUMERIC(12, 2) NOT NULL DEFAULT 0;
 
+-- ─────────────────────────────────────────────────── Round 4, step 5 — foreign currency on supplier documents
+--
+-- ref_currencies: the Norges Bank daily spot rate (NOK per 1 unit), the source of every rate used. A foreign supplier's document (Microsoft Norge in USD,
+-- Crayon in EUR; generators/fx.py) keeps its NOK amounts and carries `currency`, `foreign_amount` (gross, in the currency) and `exchange_rate` (the rate of
+-- the day BEFORE the booking day, `rate_date`). NULL = a document in NOK.
+CREATE TABLE IF NOT EXISTS ref_currencies (
+    currency     TEXT NOT NULL,
+    rate_date    DATE NOT NULL,
+    nok_per_unit NUMERIC(12, 6) NOT NULL,
+    source       TEXT NOT NULL DEFAULT 'Norges Bank EXR spot',
+    PRIMARY KEY (currency, rate_date)
+);
+ALTER TABLE ref_currencies ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON ref_currencies;
+CREATE POLICY analyst_read_only ON ref_currencies FOR SELECT TO analyst USING (true);
+ALTER TABLE cogs_payables ADD COLUMN IF NOT EXISTS currency TEXT;
+ALTER TABLE cogs_payables ADD COLUMN IF NOT EXISTS foreign_amount NUMERIC(14, 2);
+ALTER TABLE cogs_payables ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(12, 6);
+ALTER TABLE cogs_payables ADD COLUMN IF NOT EXISTS rate_date DATE;
+ALTER TABLE supplier_invoices ADD COLUMN IF NOT EXISTS currency TEXT;
+ALTER TABLE supplier_invoices ADD COLUMN IF NOT EXISTS foreign_amount NUMERIC(14, 2);
+ALTER TABLE supplier_invoices ADD COLUMN IF NOT EXISTS exchange_rate NUMERIC(12, 6);
+ALTER TABLE supplier_invoices ADD COLUMN IF NOT EXISTS rate_date DATE;
+
 -- ─────────────────────────────────────────────────── Step 2 — read-only access (Power BI)
 --
 -- The RLS policies above FILTER rows, but do NOT grant the underlying read

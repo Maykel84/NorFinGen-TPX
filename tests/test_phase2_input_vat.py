@@ -9,6 +9,7 @@ After: Dr cost (net) + Dr 2710 (VAT) / Cr 2400 (gross), balanced to the cent.
 import pytest
 from datetime import date
 
+from norfingen.generators.fx import FOREIGN_SUPPLIER_IDS
 from norfingen.generators.backfill import months_range
 from norfingen.generators.bank_transaction_generator import build_outgoing_payment
 from norfingen.generators.supplier_invoice_generator import build_voucher_for_invoice, generate_monthly_supplier_invoices
@@ -80,7 +81,10 @@ def test_the_ledger_credit_equals_the_payment_so_2400_clears():
         voucher = build_voucher_for_invoice(invoice, _supplier_of(invoice))
         credit = -next(p.amount for p in voucher.postings if p.account.number == 2400)
         payment, bank_voucher = build_outgoing_payment(invoice)
-        assert credit == payment.amount == next(p.amount for p in bank_voucher.postings if p.account.number == 2400)
+        debit_2400 = next(p.amount for p in bank_voucher.postings if p.account.number == 2400)
+        assert credit == debit_2400  # 2400 is always cleared by what was BOOKED
+        if invoice.supplier.id not in FOREIGN_SUPPLIER_IDS:
+            assert payment.amount == credit  # round 4, step 5: a USD invoice (Microsoft) is paid at the rate of its payment day instead
 
 
 def test_zero_vat_invoice_gets_no_2710_line_and_still_balances():

@@ -32,7 +32,7 @@ logger = logging.getLogger("norfingen.repository")
 
 from norfingen.config import settings
 from norfingen.generators.bank_transaction_generator import OVERDUE_PAYMENT_DELAY_DAYS
-from norfingen.generators.voucher import Voucher
+from norfingen.generators.voucher import Voucher, VoucherType
 from norfingen.models.bank_transaction import BankTransaction, BankTransactionType
 from norfingen.models.cogs_payable import CogsPayable, CogsPayableStatus
 from norfingen.models.vat_settlement import VatSettlement, VatSettlementStatus
@@ -134,6 +134,9 @@ ACCOUNTS_SEED: list[tuple[int, str, str, Optional[int]]] = [
     (8150, "Annen rentekostnad", "FINANCIAL_EXPENSE", None),
     # Round 4, step 4a: default interest paid by customers who pay 15+ days late - a financial income, below EBIT.
     (8050, "Annen renteinntekt", "FINANCIAL_INCOME", None),
+    # Round 4, step 5: realised and unrealised exchange differences on the USD / EUR supplier documents, below EBIT.
+    (8060, "Valutagevinst (agio)", "FINANCIAL_INCOME", None),
+    (8160, "Valutatap (disagio)", "FINANCIAL_EXPENSE", None),
     # Round 4, step 2: income tax (22 %), a tax cost BELOW the financial result - outside the 4000-7999 operating result.
     (8300, "Skattekostnad på ordinært resultat", "TAX_EXPENSE", None),
 ]
@@ -337,6 +340,20 @@ def seed_reference_data() -> None:
 
     conn.commit()
     seed_projects()
+    seed_currencies()
+
+
+def seed_currencies() -> None:
+    """ref_currencies: the Norges Bank daily USD and EUR rates of seed/fx_rates_nok.csv (round 4, step 5). Idempotent."""
+    from psycopg2.extras import execute_values
+
+    from norfingen.generators import fx
+
+    rows = [(currency, d, rate) for d, usd, eur in fx.rates() for currency, rate in (("USD", usd), ("EUR", eur))]
+    conn = get_connection()
+    with conn.cursor() as cur:
+        execute_values(cur, "INSERT INTO ref_currencies (currency, rate_date, nok_per_unit) VALUES %s ON CONFLICT DO NOTHING", rows, page_size=2000)
+    conn.commit()
 
 
 def seed_projects() -> None:
@@ -472,8 +489,8 @@ def _save_supplier_invoice(cur, invoice: SupplierInvoice) -> None:
         """INSERT INTO supplier_invoices
                (invoice_number, supplier_id, invoice_date, received_date, payment_due_date,
                 amount_currency, amount_excluding_vat_currency, vat_amount_currency, currency_id,
-                account_number, vat_type_id, comment, status)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                account_number, vat_type_id, comment, status, currency, foreign_amount, exchange_rate, rate_date)
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
            ON CONFLICT (invoice_number) DO NOTHING""",
         (
             invoice.invoiceNumber,
@@ -489,6 +506,7 @@ def _save_supplier_invoice(cur, invoice: SupplierInvoice) -> None:
             _ref_id(invoice.vatType),
             invoice.comment,
             invoice.status.value,
+            *_foreign_columns(invoice.supplier.id, invoice.amountCurrency, invoice.invoiceDate),
         ),
     )
 
@@ -695,6 +713,14 @@ def save_hour_entries(entries: list[HourEntry]) -> None:
     conn.commit()
 
 
+def _foreign_columns(supplier_id: int, gross: float, booking_date: date) -> tuple:
+    """(currency, foreign_amount, exchange_rate, rate_date) of a document of a foreign supplier, all NULL for NOK (round 4, step 5)."""
+    from norfingen.generators.fx import foreign_terms
+
+    terms = foreign_terms(supplier_id, round(gross, 2), booking_date)
+    return (terms.currency, terms.amount, terms.rate, terms.rate_date) if terms is not None else (None, None, None, None)
+
+
 def save_cogs_accrual(voucher: Voucher, payable: CogsPayable) -> None:
     """Saves a COGS accrual voucher together with its payable (phase 4) in one transaction - a voucher whose
     liability never becomes payable is exactly the gap this table closes. Idempotent: the voucher is unique on
@@ -705,12 +731,14 @@ def save_cogs_accrual(voucher: Voucher, payable: CogsPayable) -> None:
         cur.execute(
             """INSERT INTO cogs_payables
                    (voucher_id, supplier_id, account_number, accrual_date, payment_due_date,
-                    description, amount_excluding_vat_currency, vat_amount_currency, amount_currency, status)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    description, amount_excluding_vat_currency, vat_amount_currency, amount_currency, status,
+                    currency, foreign_amount, exchange_rate, rate_date)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                ON CONFLICT (voucher_id) DO NOTHING""",
             (voucher_id, payable.supplier_id, payable.account_number, payable.accrual_date,
              payable.payment_due_date, payable.description, payable.amount_excluding_vat_currency,
-             payable.vat_amount_currency, payable.amount_currency, payable.status.value),
+             payable.vat_amount_currency, payable.amount_currency, payable.status.value,
+             *_foreign_columns(payable.supplier_id, payable.amount_currency, payable.accrual_date)),
         )
     conn.commit()
 
@@ -761,6 +789,55 @@ def get_vat_period_totals(period_start: date, period_end: date) -> tuple[float, 
         output_vat, input_vat = cur.fetchone()
     conn.commit()
     return round(float(output_vat), 2), round(float(input_vat), 2)
+
+
+def get_open_foreign_items(as_of: date) -> list:
+    """The foreign-currency supplier documents (generators/fx.py) booked on or before `as_of` and not yet paid ON that day: purchase invoices and COGS
+    payables of Microsoft (USD) and Crayon (EUR). Decided by DATE (a payment after `as_of` does not count), so the answer for a past day never
+    changes. Input of the year-end revaluation (round 4, step 5)."""
+    from norfingen.generators.fx import FOREIGN_SUPPLIER_IDS
+    from norfingen.generators.fx_revaluation import OpenForeignItem
+
+    suppliers = list(FOREIGN_SUPPLIER_IDS)
+    conn = get_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT cp.supplier_id, cp.accrual_date, cp.amount_currency
+               FROM cogs_payables cp
+               LEFT JOIN bank_transactions b ON b.cogs_payable_id = cp.id AND b.transaction_type = 'OUTGOING'
+               WHERE cp.supplier_id = ANY(%s) AND cp.accrual_date <= %s AND (b.date IS NULL OR b.date > %s)
+               UNION ALL
+               SELECT si.supplier_id, si.invoice_date, si.amount_currency
+               FROM supplier_invoices si
+               LEFT JOIN bank_transactions b ON b.supplier_invoice_id = si.id AND b.transaction_type = 'OUTGOING'
+               WHERE si.supplier_id = ANY(%s) AND si.invoice_date <= %s AND (b.date IS NULL OR b.date > %s)
+               ORDER BY 1, 2""",
+            (suppliers, as_of, as_of, suppliers, as_of, as_of),
+        )
+        rows = cur.fetchall()
+    conn.commit()
+    return [OpenForeignItem(supplier_id=r[0], booking_date=r[1], gross_nok=float(r[2])) for r in rows]
+
+
+def get_voucher_by_description(on_date: date, description: str) -> Optional[Voucher]:
+    """A booked voucher (with its postings) by its natural key (date, description), or None - what a reversal entry is built from."""
+    from norfingen.generators.voucher import Posting, acct
+
+    conn = get_connection()
+    with conn.cursor() as cur:
+        cur.execute("SELECT id, voucher_type FROM vouchers WHERE date = %s AND description = %s", (on_date, description))
+        row = cur.fetchone()
+        if row is None:
+            conn.commit()
+            return None
+        cur.execute("SELECT account_number, amount, supplier_id FROM postings WHERE voucher_id = %s ORDER BY id", (row[0],))
+        lines = cur.fetchall()
+    conn.commit()
+    return Voucher(
+        date=on_date, description=description, voucherType=VoucherType(row[1]),
+        postings=[Posting(date=on_date, account=acct(a), amount=float(amount),
+                          supplier=TripletexRef(id=sid) if sid is not None else None) for a, amount, sid in lines],
+    )
 
 
 def get_asset_additions(up_to: date) -> list[tuple[date, float]]:

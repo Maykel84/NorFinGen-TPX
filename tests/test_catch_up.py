@@ -30,6 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import run_daily as run_daily_module  # noqa: E402
 
 from norfingen.db import repository  # noqa: E402
+from norfingen.generators.fx import foreign_terms, settlement_nok  # noqa: E402
 from norfingen.generators.payment_schedule import amount_still_owed, payment_schedule  # noqa: E402
 from norfingen.generators.write_off import estate_dividend_date  # noqa: E402
 from norfingen.generators.money import pg_round2  # noqa: E402
@@ -212,6 +213,20 @@ class FakeStore:
             self.credit_notes[order_id] = note
             self.save_all(voucher)
 
+    def get_open_foreign_items(self, as_of):  # round 4, step 5: the year-end revaluation needs the open USD / EUR documents
+        from norfingen.generators.fx import FOREIGN_SUPPLIER_IDS
+        from norfingen.generators.fx_revaluation import OpenForeignItem
+        paid = {t.cogs_payable_id: t.date for t in self.payments.values() if t.cogs_payable_id}
+        paid.update({-t.supplier_invoice_id: t.date for t in self.payments.values() if t.supplier_invoice_id})
+        items = [OpenForeignItem(p.supplier_id, p.accrual_date, p.amount_currency) for pid, p in self.cogs.items()
+                 if p.supplier_id in FOREIGN_SUPPLIER_IDS and p.accrual_date <= as_of and not (pid in paid and paid[pid] <= as_of)]
+        items += [OpenForeignItem(i.supplier.id, i.invoiceDate, i.amountCurrency) for iid, i in self.invoices.items()
+                  if i.supplier.id in FOREIGN_SUPPLIER_IDS and i.invoiceDate <= as_of and not (-iid in paid and paid[-iid] <= as_of)]
+        return items
+
+    def get_voucher_by_description(self, on_date, description):
+        return self.vouchers.get((on_date, description))
+
     def get_estate_claim_orders(self, on_date):  # round 4, step 4a: the dividend of a bankruptcy estate, decided in Python
         from norfingen.generators.write_off import estate_dividend_date
         return [o for o in self.orders.values() if estate_dividend_date(o) == on_date]
@@ -327,6 +342,7 @@ class FakeStore:
             get_asset_additions=self.get_asset_additions, get_credit_total=self.get_credit_total,
             get_results_before_tax_by_year=self.get_results_before_tax_by_year,
             save_credit_note=self.save_credit_note, get_estate_claim_orders=self.get_estate_claim_orders,
+            get_open_foreign_items=self.get_open_foreign_items, get_voucher_by_description=self.get_voucher_by_description,
         )
 
 
@@ -491,7 +507,9 @@ def test_no_cogs_payment_is_lost_or_duplicated(weekdays_only_store):
         shifted += not is_working_day(payable.payment_due_date)
         got = payments.get(pid, [])
         assert len(got) == 1, f"COGS payable {payable.description} due {payable.payment_due_date}: {len(got)} payments"
-        assert got[0].date == due and got[0].amount == payable.amount_currency
+        terms = foreign_terms(payable.supplier_id, payable.amount_currency, payable.accrual_date)  # round 4, step 5: USD / EUR suppliers are paid at the rate of the payment day
+        expected_cash = payable.amount_currency if terms is None else settlement_nok(terms, due)
+        assert got[0].date == due and got[0].amount == expected_cash
         assert payable.status == CogsPayableStatus.PAID
     assert checked >= 2          # two accounts; the 2024-02-29 accruals fall due 30 Mar (Saturday) and are paid Monday 1 Apr
     for pid, payable in store.cogs.items():  # nothing is paid before it is due

@@ -84,7 +84,8 @@ SELECT 'T8' AS test, ROUND(SUM(amount), 2) AS saldo_2400,
        -(SELECT ROUND(COALESCE(SUM(amount_currency), 0), 2) FROM purch WHERE status = 'UNPAID')
        -(SELECT ROUND(COALESCE(SUM(amount_currency), 0), 2) FROM cogs WHERE status = 'UNPAID') AS expected
 FROM gl
-WHERE account_number = 2400
+WHERE account_number = 2400 AND description NOT LIKE 'Valutaomregning%' AND description NOT LIKE 'Reversering valutaomregning%'
+  -- runda 4, krok 5: wycena 31.12 i jej odwrócenie (pierwszy dzień roboczy stycznia) przesuwają 2400 tylko między nimi, bez dokumentu źródłowego
 HAVING ABS(SUM(amount)
          + COALESCE((SELECT SUM(amount_currency) FROM purch WHERE status = 'UNPAID'), 0)
          + COALESCE((SELECT SUM(amount_currency) FROM cogs WHERE status = 'UNPAID'), 0)) > 1;
@@ -480,6 +481,42 @@ WHERE r.date - w.wo_date NOT BETWEEN 178 AND 368 OR r.interest_amount <> 0
 UNION ALL
 SELECT 'T34', 'b: ujemne saldo roszczenia, faktura ' || order_id, MIN(open_amount)
 FROM sales WHERE invoice_status = 'WRITTEN_OFF' GROUP BY order_id HAVING MIN(open_amount) < -0.005;
+
+-- T35 (runda 4, krok 5, D3): waluty. Microsoft (USD) i Crayon (EUR). PASS = 0 wierszy.
+--     (a) dokument zagranicznego dostawcy ma walutę, kurs Norges Bank z OSTATNIEGO dnia przed dniem księgowania (ref_currencies) i kwotę w walucie
+--         taką, że kwota x kurs = brutto NOK (do 0,5 grosza waluty); dokument dostawcy w NOK nie ma waluty;
+--     (b) zapłata zobowiązania COGS w walucie = kwota w walucie x kurs z dnia przed dniem płatności (do grosza);
+--     (c) wycena z 31.12 jest odwrócona: po dniu odwrócenia suma obu voucherów (kont 2400, 8060, 8160) każdego zakończonego roku = 0;
+--     (d) różnice kursowe 8060 / 8160 są tylko przy dostawcach walutowych (zapłata dostawcy w NOK ich nie ma).
+WITH rate AS (
+    SELECT c.payable_id, c.currency, c.exchange_rate, c.foreign_amount, c.amount_currency, c.supplier_id, c.paid_date, c.paid_amount_nok,
+           (SELECT nok_per_unit FROM ref_currencies r WHERE r.currency = c.currency AND r.rate_date =
+              (SELECT MAX(rate_date) FROM ref_currencies WHERE currency = c.currency AND rate_date < c.accrual_date)) AS expected_rate,
+           (SELECT nok_per_unit FROM ref_currencies r WHERE r.currency = c.currency AND r.rate_date =
+              (SELECT MAX(rate_date) FROM ref_currencies WHERE currency = c.currency AND rate_date < c.paid_date)) AS pay_rate
+    FROM cogs c
+)
+SELECT 'T35' AS test, 'a: zobowiazanie ' || payable_id || ' kurs/waluta' AS warunek, exchange_rate AS wartosc
+FROM rate
+WHERE (supplier_id IN (1, 10) AND (currency IS NULL OR currency <> CASE supplier_id WHEN 1 THEN 'USD' ELSE 'EUR' END
+        OR ABS(exchange_rate - expected_rate) > 0.000001 OR ABS(foreign_amount * exchange_rate - amount_currency) > exchange_rate * 0.005 + 0.001))
+   OR (supplier_id NOT IN (1, 10) AND currency IS NOT NULL)
+UNION ALL
+SELECT 'T35', 'b: zaplata zobowiazania ' || payable_id, paid_amount_nok
+FROM rate WHERE currency IS NOT NULL AND paid_date IS NOT NULL AND ABS(paid_amount_nok - ROUND(foreign_amount * pay_rate, 2)) > 0.011
+UNION ALL
+SELECT 'T35', 'b: zaplata zobowiazania ' || payable_id || ' w NOK =/= zaksiegowane', paid_amount_nok
+FROM rate WHERE currency IS NULL AND paid_date IS NOT NULL AND ABS(paid_amount_nok - amount_currency) > 0.005
+UNION ALL
+SELECT 'T35', 'c: wycena ' || y || ' nie jest odwrocona', ROUND(SUM(amount), 2)
+FROM (SELECT substring(description FROM '(\d{4})-12-31')::int AS y, amount FROM gl
+      WHERE (description LIKE 'Valutaomregning %' OR description LIKE 'Reversering valutaomregning %') AND date <= (SELECT MAX(date) FROM gl)) w
+WHERE y < EXTRACT(YEAR FROM (SELECT MAX(date) FROM gl))
+GROUP BY y HAVING ABS(SUM(amount)) > 0.005
+UNION ALL
+SELECT 'T35', 'd: roznica kursowa w zaplacie dostawcy w NOK, voucher ' || voucher_number, SUM(amount)
+FROM gl WHERE voucher_type = 'BANK' AND account_number IN (8060, 8160) AND supplier_id IS NOT NULL AND supplier_id NOT IN (1, 10)
+GROUP BY voucher_number;
 
 -- REGRESJA (faza 0.5a; reguła z decyzji (c) w SPEC, zastępuje pierwotne 211 624 547 na 2026-10-30,
 -- które nie uwzględniało faktur weekendowych gubionych przez przebieg dzienny).

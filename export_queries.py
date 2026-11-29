@@ -137,7 +137,10 @@ QUERIES = {
                si.amount_excluding_vat_currency,
                si.vat_amount_currency,
                si.amount_currency,
-               si.status
+               si.status,
+               si.currency,
+               si.foreign_amount,
+               si.exchange_rate
         FROM supplier_invoices si
         JOIN suppliers s ON s.id = si.supplier_id
         ORDER BY si.invoice_date
@@ -150,7 +153,8 @@ QUERIES = {
         SELECT cp.id AS payable_id, cp.accrual_date, cp.payment_due_date,
                cp.account_number, cp.supplier_id, s.name AS supplier_name,
                cp.description, cp.amount_excluding_vat_currency, cp.vat_amount_currency, cp.amount_currency, cp.status,
-               b.date AS paid_date
+               b.date AS paid_date,
+               cp.currency, cp.foreign_amount, cp.exchange_rate, b.amount AS paid_amount_nok
         FROM cogs_payables cp
         JOIN suppliers s ON s.id = cp.supplier_id
         LEFT JOIN bank_transactions b ON b.cogs_payable_id = cp.id AND b.transaction_type = 'OUTGOING'

@@ -38,6 +38,8 @@ def _patch_repository(**overrides):
         get_results_before_tax_by_year=MagicMock(return_value={}),
         get_estate_claim_orders=MagicMock(return_value=[]),  # round 4, step 4a
         save_credit_note=MagicMock(),
+        get_open_foreign_items=MagicMock(return_value=[]),  # round 4, step 5
+        get_voucher_by_description=MagicMock(return_value=None),
     )
     defaults.update(overrides)
     return defaults

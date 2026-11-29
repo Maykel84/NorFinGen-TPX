@@ -1629,3 +1629,15 @@ Ryzyka / do wiedzy: (1) PO REGENERACJI PRODUKCJI numery voucherow znow sie przes
 (3) przychod w `PL_miesiecznie` jest teraz netto po notach, wiec nie rowna sie juz `SUM(order_lines)` (roznica = kolumna `credit_notes`); (4) tabela stop odsetek jest przyblizeniem; (5) nie zrobione: nota
 PO platnosci (zwrot/saldo na koncie klienta), opłaty za upomnienie, odsetki od salda przy fakturze rozliczonej notą.
 Nastepne: regeneracja produkcji dla 4a (po zgodzie), potem 4b (dirty, lokalnie), 5 (waluty), 6 (wymiary).
+
+## 2026-11-29 - runda 4, KROK 5: waluty USD / EUR (KOD GOTOWY LOKALNIE, PRODUKCJA NIETKNIETA)
+
+Decyzje uzytkownika (2026-11-29): NIE przerabiac cen na waluty, tylko ksiegowac dokumenty po kursie z dnia poprzedniego; Microsoft (L01) w USD, Crayon (L10) w EUR; realizowane roznice kursowe (+ wycena na koniec roku).
+Stan: 663 testy zielone, lokalna regeneracja do 2026-11-27, `tools/verify.py` 43/43, `tests/verify_regeneration.py` 38/38, fingerprint `.local/fp_r4_5.txt`. NIE wdrozone na produkcje (regeneracja po zgodzie, jak zawsze: backup, daily.yml wylaczony, klapa + zasilacz + caffeinate).
+- `generators/fx.py` (czyste funkcje; kursy `seed/fx_rates_nok.csv` = PRAWDZIWE kursy Norges Bank EXR 2018-12-20..2026-11-27; po koncu pliku trzymany ostatni kurs, `tools/update_fx_rates.py` dopisuje nowe dni),
+  `generators/fx_revaluation.py` (wycena 31.12 + odwrocenie w pierwszym dniu roboczym stycznia; zbior otwartych dokumentow czytany po DACIE, `repository.get_open_foreign_items`), krok 8b w `run_daily.process_day` PRZED podatkiem.
+- Platnosc dokumentu walutowego: gotowka = kwota w walucie x kurs dnia poprzedniego od dnia platnosci; 2400 czyszczone kwota zaksiegowana, roznica na 8160 (strata) / 8060 (zysk) w tym samym voucherze BANK. `bank_transactions.amount` dla tych platnosci to gotowka w NOK (nie brutto dokumentu).
+- Schemat: `ref_currencies`; kolumny `currency`, `foreign_amount`, `exchange_rate`, `rate_date` na `supplier_invoices` i `cogs_payables`; konta 8060 / 8160; arkusze `Zobowiazania_COGS` (+4 kolumny) i `Faktury_zakupu` (+3).
+- Testy: T35 (waluta/kurs/kwota, kwota platnosci, wycena odwrocona, roznice kursowe tylko u dostawcow walutowych), T8 pomija wycene i jej odwrocenie; golden `fx_terms` (461 dokumentow); `tests/test_round4_step5_currencies.py` (11).
+- Wynik lokalny: marze EBIT bez zmian; roznice kursowe rocznie ok. 8-54 tys. straty i 9-81 tys. zysku; wynik finansowy 2025-26 dodatni; minimum salda banku 829 589 (bylo 832 794); podatek 2022 298, 2023 62, 2024 36, 2025 442 tys. 14 voucherow wyceny/odwrocenia (2019-2025), 464 vouchery BANK z roznica kursowa.
+Ryzyka: numery voucherow znow sie przesuna (14 voucherow wstawionych w historie); cron po 2026-11-27 uzywa ostatniego kursu z pliku do czasu `tools/update_fx_rates.py` (uruchomic tuz przed regeneracja i przy kazdym wiekszym odstepie); wycena 2026-12-31 powstanie z crona; brak VAT zagranicznego / reverse charge.
