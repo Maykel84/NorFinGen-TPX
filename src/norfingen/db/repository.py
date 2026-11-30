@@ -359,15 +359,20 @@ def seed_currencies() -> None:
 
 def seed_projects() -> None:
     """Populates the projects table from norfingen.seed.roster.PROJECTS.
-    Idempotent (ON CONFLICT DO NOTHING). Factored out as a separate, public
-    function (not just an inner loop in seed_reference_data()) in case
-    projects alone need to be reseeded without running the whole seed."""
+    Idempotent. ON CONFLICT DO UPDATE (not DO NOTHING), like seed_services: the
+    roster's project list changed in phase 4 (8 projects -> 1:1 with 50 customers)
+    and DO NOTHING left nine old rows in production with another customer and a
+    2026 start date, which round 4 step 6 (project on revenue and labour) exposed
+    (gl_checks T38). The roster is the source of truth. Factored out as a
+    separate, public function (not just an inner loop in seed_reference_data())
+    in case projects alone need to be reseeded without running the whole seed."""
     conn = get_connection()
     with conn.cursor() as cur:
         for project in PROJECTS:
             cur.execute(
                 "INSERT INTO projects (id, number, name, customer_id, start_date) "
-                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (number) DO NOTHING",
+                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (number) DO UPDATE SET "
+                "name = EXCLUDED.name, customer_id = EXCLUDED.customer_id, start_date = EXCLUDED.start_date",
                 (numeric_id(project.number), project.number, project.name, project.customer_id, project.start_date),
             )
     conn.commit()

@@ -180,3 +180,14 @@ def test_schema_has_the_dimension_column_the_dedupe_index_and_the_budget_objects
     assert "CREATE UNIQUE INDEX IF NOT EXISTS postings_dedupe" in sql and "COALESCE(department_id, 0), COALESCE(project_id, 0)" in sql
     assert "CREATE TABLE IF NOT EXISTS budgets" in sql and "CREATE OR REPLACE VIEW v_budget_vs_actual" in sql
     assert "ON CONFLICT (voucher_id, account_number, amount, COALESCE(department_id, 0), COALESCE(project_id, 0))" in open(repository.__file__, encoding="utf-8").read()
+
+
+def test_the_project_seed_overwrites_stale_rows_so_reference_data_follows_the_roster():
+    """Production kept nine projects of the pre-phase-4 roster because the seed used DO NOTHING; T38 caught it (project of another customer)."""
+    import inspect
+
+    from norfingen.db import repository
+
+    source = inspect.getsource(repository.seed_projects)
+    assert "ON CONFLICT (number) DO UPDATE SET" in source and "ON CONFLICT (number) DO NOTHING" not in source
+    assert "customer_id = EXCLUDED.customer_id" in source and "start_date = EXCLUDED.start_date" in source
