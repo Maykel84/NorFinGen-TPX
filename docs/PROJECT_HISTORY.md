@@ -157,6 +157,11 @@ per department of the people paid; revenue carries the customer's project, and a
 payroll). No amount moved (3036 account-month cells identical to production). A yearly budget (2020-2026, no 2019) is written on 1 January from the previous year and the roster and
 compared with the ledger in `v_budget_vs_actual` / the sheet `Budzet_vs_wykonanie`. Ledger checks: 47 (new: T36 dimensions, T37 payroll by department, T38 project on revenue, T39 budget).
 
+Step 4b is done (decision of 2026-11-29: the profile `dirty` goes to a local database and an export file only). `tools/make_dirty.py` copies the clean local database into
+`norfingen_dirty` and injects 350 defects (master data, purchase documents, general ledger, sales invoices and hours; about 1-2 % per area; deterministic seed) and records every
+one in the ground-truth table `dq_ground_truth` with the original and the dirty value, a detection rule and a severity. The clean data, production and the API are not touched;
+`tools/verify.py` gives 47/47 on the clean source and 31/47 on the dirty copy by design. Output: `norfingen_export_dirty.xlsx` (same sheets plus `dq_ground_truth`) and a CSV of the truth.
+
 ## Current state
 
 Latest tag `v5.13-faza7c-major-incidents`, with the data-safety audit

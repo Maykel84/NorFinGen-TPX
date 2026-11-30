@@ -443,6 +443,21 @@ Decision of 2026-11-29: department on the whole operating result, project on rev
 
 `v_budget_vs_actual` (also the sheet `Budzet_vs_wykonanie`): `month` (YYYY-MM), `account_number`, `account_name`, `department_id`, `department_name`, `budget_amount`, `actual_amount`, `variance_amount` (= actual - budget; for a cost positive means an overspend, for revenue negative means more than planned), `variance_pct`. A row exists where there is a budget or an actual; `variance_pct` is NULL without a budget. Revenue against budget by year: 17.49 vs 16.41 mln (2020), 19.80 vs 20.11, 23.30 vs 23.75, 29.66 vs 28.43, 34.40 vs 35.00, 39.80 vs 39.55 mln (2025).
 
+### Profile `dirty` and `dq_ground_truth` (round 4, step 4b)
+
+Decision of 2026-11-29 (D2): the clean data is the default (production, API, dashboard, all invariants); a second profile, `dirty`, is **the same data plus injected defects**, generated into a **local** Postgres database and an export file only, never into production or the API. `tools/make_dirty.py` copies the clean local database into `norfingen_dirty`, injects 350 defects (about 1-2 % of the records of each area, one `random.Random(4242)`, so the same source and seed give the same result, byte for byte in the ground truth) and writes `norfingen_export_dirty.xlsx` (the same sheets as the clean export plus the sheet `dq_ground_truth`) and `norfingen_dq_ground_truth.csv` (both git-ignored). The clean database is not modified.
+
+`dq_ground_truth` (only in the dirty database): `defect_id` (DQ0001...), `family`, `defect_type`, `table_name`, `record_id`, `field`, `original_value`, `dirty_value`, `description`, `detection` (a rule that finds it), `severity` (low / medium / high), `invariant` (the checks of the clean suite that it broke on the reference run; empty = none catches it, only the `detection` rule does).
+
+| Family | Defect types (count) |
+|---|---|
+| master data (26) | name typo (4), upper/lower case or spacing in a customer (3) or supplier (2) name, duplicate customer card with a name variant and no transactions (3), invalid postal code (4), city not matching the postal code (4), duplicate customer number (2), supplier organisation number missing (2) or not nine digits (2) |
+| purchase documents (48) | duplicate supplier invoice with the number suffix `-K` (12): 4 left open, 4 **paid twice**, 4 reversed by a storno voucher but still UNPAID; due date before the invoice date (10); bank payment smaller than the invoice (10); payment no longer linked to its invoice (8); net + VAT <> gross (8) |
+| general ledger (104) | cost booked to the wrong account (30, the department still follows the original), VAT code lost (20), operating-cost voucher dated on a Saturday (15), voucher unbalanced by øre (20) or by whole kroner (8), input-VAT line with the wrong sign (6), manual voucher without lines (5) |
+| sales invoices and hours (172) | negative payment term (25), missing payment terms (15), invoice issued twice a day apart and never paid (12), receivable line on another customer (10), more than 12 hours in one entry (40), hours on a project before it started (40), hours on a Saturday (30) |
+
+The source data has no customer organisation numbers or e-mails and no supplier bank accounts, so defects of those kinds are not injected. On the reference run `tools/verify.py` gives **47/47 on the clean database and 31/47 on the dirty one** (T1, T2, T6, T8, T12, T14, T19, T24, T26, T31, T32, T38, REG_A, REG_B, Q1 = 5 vouchers without lines, Q2 = 34 unbalanced vouchers); that is the intent, not a regression.
+
 ### ref_currencies
 Round 4, step 5 (decision D3, narrowed 2026-11-29). Norges Bank's daily spot rate, NOK per 1 unit: `currency` (USD / EUR), `rate_date` (business day), `nok_per_unit`, `source`. 1997 days each, 2018-12-20 .. 2026-11-27, **real data** (data.norges-bank.no, dataset EXR, 14:15 CET), bundled as `src/norfingen/seed/fx_rates_nok.csv`; beyond the end of the file the last rate is held (extend it with `tools/update_fx_rates.py`).
 

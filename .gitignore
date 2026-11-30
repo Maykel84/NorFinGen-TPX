@@ -8,6 +8,8 @@ venv/
 .ruff_cache/
 .DS_Store
 norfingen_export.xlsx
+norfingen_export_dirty.xlsx
+norfingen_dq_ground_truth.csv
 *.csv
 !src/norfingen/seed/fx_rates_nok.csv
 

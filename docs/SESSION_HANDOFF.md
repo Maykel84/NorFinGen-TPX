@@ -1657,3 +1657,14 @@ Stan: 677 testow zielonych, lokalna regeneracja do 2026-11-27 (ok. 1 min), `tool
 Ryzyka: numery voucherow NIE zmieniaja sie (rozbicie dotyczy linii, nie voucherow), za to liczba linii w `postings` rosnie z ok. 20 tys. do 31,6 tys.; dashboard liczacy linie lub sumujacy `Postingi_GL` bez filtra konta musi nadal dzialac (kwoty te same); `v_budget_vs_actual` jest dopisany do GRANT dla `analyst` (nowa regeneracja produkcji zalozy tabele i widok przez ensure_schema).
 Nastepne: regeneracja produkcji dla kroku 6 (po zgodzie: commit, daily.yml wylaczony, klapa + zasilacz, backup), prompt dla dashboardu pod krok 6, potem 4b (dirty).
 
+---
+
+## 2026-11-30 - runda 4, KROK 4b: profil `dirty` (GOTOWE, LOKALNIE; produkcja i API nietkniete)
+
+Decyzje uzytkownika: skala umiarkowana ok. 1-2 %, wszystkie cztery rodziny wad, wynik = lokalny Postgres + Excel + tabela prawdy. Stan: testy zielone, `tools/make_dirty.py` uruchomione na danych do 2026-11-27.
+- Uzycie: `PYTHONPATH=src python tools/make_dirty.py [--seed 4242] [--export plik.xlsx]` (zrodlo domyslnie lokalna czysta baza z `scripts/local_pg.sh url`). Odmawia dla nielokalnej bazy. Kopiuje baze do `norfingen_dirty` (CREATE DATABASE ... TEMPLATE, istniejaca jest kasowana), wstrzykuje wady, zapisuje `dq_ground_truth`, eksportuje `norfingen_export_dirty.xlsx` (te same arkusze + `dq_ground_truth`) i `norfingen_dq_ground_truth.csv` (oba w .gitignore).
+- 350 wad: dane wzorcowe 26, dokumenty zakupu 48 (w tym 12 duplikatow faktur dostawcow: 4 otwarte, 4 zaplacone dwa razy, 4 ze stornem), ksiegi 104 (zle konto 30, brak kodu VAT 20, sobota 15, niezbilansowane o ore 20 / o korony 8, odwrocony znak VAT 6, voucher bez linii 5), faktury sprzedazy i godziny 172 (ujemny termin 25, brak terminu 15, podwojna faktura 12, naleznosc na zlym kliencie 10, godziny > 12 40, godziny przed startem projektu 40, godziny w sobote 30). Dane zrodlowe nie maja org. klientow, e-maili ani kont bankowych dostawcow, wiec tych wad nie ma.
+- Deterministyczne: dwa przebiegi daja identyczna tabele prawdy. Czysta baza po wszystkim nadal 47/47. Dirty: 31/47 (T1, T2, T6, T8, T12, T14, T19, T24, T26, T31, T32, T38, REG_A, REG_B, Q1 = 5, Q2 = 34): to zamierzone; kolumna `invariant` w tabeli prawdy mowi, co kazda wada zlamala w przebiegu referencyjnym.
+- Testy: `tests/test_make_dirty.py` (8, bez bazy: helpery, ksiegowanie tabeli prawdy, odmowy dla nielokalnych baz).
+Nastepne: dashboard (prompty krokow 5 i 6 juz wklejone), potem ewentualne rozszerzenia (wady na poziomie plikow/importu, dirty z dowolnym seedem), kalendarz: 2026-12-01 pierwszy test kursow z cron, po 2026-12-23 odpis 1761, 2026-12-31 podatek + wycena walutowa, 2027-01-01 budzet 2027 (dopisac plan wzrostu do REVENUE_GROWTH_PLAN).
+
