@@ -40,7 +40,8 @@ from norfingen.seed.workdays import is_working_day, next_working_day  # noqa: E4
 DIRTY_DB = "norfingen_dirty"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1")
 
-SWAP_ACCOUNTS = {6800: 6900, 6900: 6800, 6410: 6540, 6540: 6410, 7000: 7420, 7420: 7000, 6600: 6700, 6700: 6600, 7350: 7790, 7790: 7350}
+# a believable mis-posting always lands in ANOTHER department than the right account (generators/dimensions.py ACCOUNT_DEPARTMENT), so the department rule finds it too
+SWAP_ACCOUNTS = {6800: 7420, 7420: 6800, 6410: 6800, 6540: 6600, 6600: 6540, 7000: 6900, 6900: 7000, 7350: 7420, 7790: 7000, 6700: 6410}
 
 # how many records each defect touches (moderate profile, ~1-2 % of the records of the area)
 COUNTS = {
