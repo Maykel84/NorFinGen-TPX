@@ -499,6 +499,26 @@ ALTER TABLE vat_settlements ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS analyst_read_only ON vat_settlements;
 CREATE POLICY analyst_read_only ON vat_settlements FOR SELECT TO analyst USING (true);
 
+-- Reference tables (catalog data): same RLS + read policy as everything else (security audit 2026-09-04).
+ALTER TABLE departments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON departments;
+CREATE POLICY analyst_read_only ON departments FOR SELECT TO analyst USING (true);
+ALTER TABLE employments ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON employments;
+CREATE POLICY analyst_read_only ON employments FOR SELECT TO analyst USING (true);
+ALTER TABLE vat_types ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON vat_types;
+CREATE POLICY analyst_read_only ON vat_types FOR SELECT TO analyst USING (true);
+ALTER TABLE accounts ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON accounts;
+CREATE POLICY analyst_read_only ON accounts FOR SELECT TO analyst USING (true);
+ALTER TABLE products ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON products;
+CREATE POLICY analyst_read_only ON products FOR SELECT TO analyst USING (true);
+ALTER TABLE salary_specifications ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS analyst_read_only ON salary_specifications;
+CREATE POLICY analyst_read_only ON salary_specifications FOR SELECT TO analyst USING (true);
+
 -- ─────────────────────────────────────────────────── Round 4, step 4a — credit notes and late-payment interest
 --
 -- credit_notes: one row per credit note against a sales invoice (at most ONE per order: UNIQUE order_id). The voucher
@@ -560,7 +580,7 @@ ALTER TABLE supplier_invoices ADD COLUMN IF NOT EXISTS rate_date DATE;
 -- nobody logged in as it — it's NOLOGIN). Fixed here.
 --
 -- GRANT ... ON ALL TABLES (not a comma-separated table list) — also covers
--- reference tables without RLS (accounts, departments, products, vat_types,
+-- the reference tables (accounts, departments, products, vat_types,
 -- employments, salary_specifications), needed for P&L analysis in BI (e.g.
 -- account names for cost breakdowns, departments for payroll). ALTER
 -- DEFAULT PRIVILEGES ensures future tables are also immediately readable
@@ -865,3 +885,23 @@ JOIN accounts a ON a.number = COALESCE(pl.account_number, ac.account_number)
 JOIN departments d ON d.id = COALESCE(pl.department_id, ac.department_id);
 
 GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly, v_budget_vs_actual TO analyst;
+
+-- ─────────────────────────────────────────────────── No access for the Supabase API roles (security audit 2026-09-04)
+--
+-- Supabase exposes `public` through PostgREST and grants anon/authenticated full rights on new objects by default. This project only connects to
+-- Postgres directly, so both roles get nothing, on existing objects and on future ones. Conditional: the roles do not exist on a plain Postgres.
+-- Default privileges of objects created by `supabase_admin` are not ours to change and stay as they are.
+DO $$
+DECLARE
+    api_role TEXT;
+BEGIN
+    FOR api_role IN SELECT rolname FROM pg_roles WHERE rolname IN ('anon', 'authenticated') LOOP
+        EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA public FROM %I', api_role);
+        EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM %I', api_role);
+        EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM %I', api_role);
+        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM %I', api_role);
+        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON SEQUENCES FROM %I', api_role);
+        EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM %I', api_role);
+    END LOOP;
+END
+$$;
