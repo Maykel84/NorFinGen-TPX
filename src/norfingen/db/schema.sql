@@ -905,3 +905,29 @@ BEGIN
     END LOOP;
 END
 $$;
+
+-- ─────────────────────────────────────────────────── Role `mcp_reader` (public MCP server, stage 0)
+--
+-- Least privilege: NOT a member of `analyst` (that role also has SELECT on api_keys, export_requests, db_access_requests and generation_state).
+-- Explicit allowlist of data tables + the views; every other table stays invisible to the role, including tables added later.
+-- Conditional: the role is created by scripts/setup_mcp_reader.py, so on a database without it this block does nothing.
+DO $$
+DECLARE
+    tbl TEXT;
+    mcp_tables TEXT[] := ARRAY[
+        'accounts', 'bank_transactions', 'budgets', 'cogs_payables', 'credit_notes', 'customers', 'departments', 'employees',
+        'employments', 'hour_entries', 'order_lines', 'orders', 'payslips', 'postings', 'products', 'projects', 'ref_currencies',
+        'salary_specifications', 'salary_transactions', 'services', 'supplier_invoices', 'suppliers', 'vat_settlements',
+        'vat_types', 'vouchers'];
+BEGIN
+    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'mcp_reader') THEN
+        GRANT USAGE ON SCHEMA public TO mcp_reader;
+        FOREACH tbl IN ARRAY mcp_tables LOOP
+            EXECUTE format('GRANT SELECT ON %I TO mcp_reader', tbl);
+            EXECUTE format('DROP POLICY IF EXISTS mcp_reader_read ON %I', tbl);
+            EXECUTE format('CREATE POLICY mcp_reader_read ON %I FOR SELECT TO mcp_reader USING (true)', tbl);
+        END LOOP;
+        GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly, v_budget_vs_actual TO mcp_reader;
+    END IF;
+END
+$$;
