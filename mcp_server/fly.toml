@@ -1,0 +1,37 @@
+# Fly.io deployment of the public MCP server (separate app from norfingen-api).
+# Deploy from the repo root:  fly deploy --config mcp_server/fly.toml
+# Secret (never in the repo):  fly secrets set MCP_READER_DATABASE_URL=... --app norfingen-mcp
+
+app = "norfingen-mcp"
+primary_region = "arn"  # Stockholm, closest to Supabase eu-central-1
+
+[build]
+  dockerfile = "mcp_server/Dockerfile"
+
+[env]
+  PORT = "8080"
+  MCP_PUBLIC_HOST = "norfingen-mcp.fly.dev"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 20
+    hard_limit = 40
+
+  [[http_service.checks]]
+    grace_period = "10s"
+    interval = "60s"
+    method = "GET"
+    timeout = "5s"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

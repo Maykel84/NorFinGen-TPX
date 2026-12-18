@@ -1,0 +1,273 @@
+"""NorFinGen MCP server (Streamable HTTP, stateless, read-only).
+
+Run locally:
+    MCP_READER_DATABASE_URL=postgresql://... uvicorn mcp_server.server:app --port 8080
+Connect an MCP client to http://localhost:8080/mcp
+"""
+
+import asyncio
+import logging
+import os
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse, PlainTextResponse
+
+from mcp_server import db, queries
+from mcp_server.ratelimit import RateLimitMiddleware
+from mcp_server.validation import InputError
+
+log = logging.getLogger("norfingen.mcp")
+
+PUBLIC_HOST = os.environ.get("MCP_PUBLIC_HOST", "norfingen-mcp.fly.dev")
+MAX_CONCURRENT_QUERIES = 3
+QUEUE_TIMEOUT_SECONDS = 10
+
+INSTRUCTIONS = """\
+NorFinGen is a synthetic but realistic accounting dataset: a fictitious Norwegian IT consultancy, 2019 to today, double-entry ledger,
+invoices, payroll, hours, projects and budgets. All amounts are NOK. The data grows daily; the latest month is partial.
+Call about_dataset first. Use the high-level tools (income_statement, balance_sheet, budget_vs_actual, sales_summary, invoice_status,
+hours_summary, payroll_summary, headcount) for analysis, list_* tools to find ids, and account_balances / general_ledger for bookkeeping detail.
+Months are YYYY-MM, dates are YYYY-MM-DD. Results are capped; narrow the filters if a result says it was truncated.
+"""
+
+mcp = FastMCP(
+    "NorFinGen",
+    instructions=INSTRUCTIONS,
+    stateless_http=True,
+    json_response=True,
+    max_request_body_size=64 * 1024,
+    transport_security=TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[PUBLIC_HOST, f"{PUBLIC_HOST}:*", "localhost", "localhost:*", "127.0.0.1", "127.0.0.1:*"],
+        allowed_origins=[],
+    ),
+)
+
+_READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+_slots = asyncio.Semaphore(MAX_CONCURRENT_QUERIES)
+
+Month = Annotated[str | None, Field(description="Month as YYYY-MM, e.g. 2025-03. Omit for the default window.")]
+Day = Annotated[str | None, Field(description="Date as YYYY-MM-DD, e.g. 2025-03-31.")]
+Rows = Annotated[int | None, Field(description="Maximum rows to return (default 50, maximum 200).")]
+Gran = Annotated[str | None, Field(description="Aggregation level: month (default), quarter or year.")]
+
+
+def tool(fn: Callable[..., Awaitable[dict[str, Any]]]):
+    """Register fn as a read-only tool, translating input errors to messages for the model and hiding internal errors."""
+
+    async def guarded(**kwargs: Any) -> dict[str, Any]:
+        try:
+            async with asyncio.timeout(QUEUE_TIMEOUT_SECONDS + 10):
+                await asyncio.wait_for(_slots.acquire(), QUEUE_TIMEOUT_SECONDS)
+                try:
+                    return await fn(**kwargs)
+                finally:
+                    _slots.release()
+        except InputError as exc:
+            raise ValueError(str(exc)) from None
+        except TimeoutError:
+            raise RuntimeError("The server is busy or the query took too long. Try again with narrower filters.") from None
+        except Exception:
+            log.exception("tool %s failed", fn.__name__)
+            raise RuntimeError("The database query failed. Try again with narrower filters; if it keeps failing the service may be down.") from None
+
+    guarded.__name__ = fn.__name__
+    guarded.__doc__ = fn.__doc__
+    guarded.__signature__ = __import__("inspect").signature(fn)  # type: ignore[attr-defined]
+    guarded.__annotations__ = dict(fn.__annotations__)
+    return mcp.tool(annotations=_READ_ONLY)(guarded)
+
+
+@tool
+async def about_dataset() -> dict[str, Any]:
+    """Describe the dataset (what company, which period, conventions), row counts and how to use the other tools. Call this first."""
+    return await queries.about_dataset()
+
+
+@tool
+async def describe_schema(object_name: Annotated[str | None, Field(description="A table or view name; omit for all.")] = None) -> dict[str, Any]:
+    """List the tables and views with their columns and types (personal-looking columns are hidden)."""
+    return await queries.describe_schema(object_name)
+
+
+@tool
+async def income_statement(from_month: Month = None, to_month: Month = None, granularity: Gran = None) -> dict[str, Any]:
+    """Profit and loss: revenue, cogs, labor and operating cost, operating result, EBITDA, financial result, tax and net result
+    per month, quarter or year. Defaults to the last 12 months. Costs are positive numbers; the latest month is partial."""
+    return await queries.income_statement(from_month, to_month, granularity)
+
+
+@tool
+async def balance_sheet(from_month: Month = None, to_month: Month = None) -> dict[str, Any]:
+    """Month-end balance sheet: fixed assets, receivables, cash, liabilities, equity, result YTD. Defaults to the last 12 months."""
+    return await queries.balance_sheet(from_month, to_month)
+
+
+@tool
+async def budget_vs_actual(
+    from_month: Month = None, to_month: Month = None,
+    group_by: Annotated[str | None, Field(description="month (default), quarter, year, department or account.")] = None,
+    department_id: Annotated[int | None, Field(description="Filter by department id (see list_departments).")] = None,
+    account_number: Annotated[int | None, Field(description="Filter by account number (see account_balances).")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Budget versus actual per month, quarter, year, department or account, with variance amount and percent. Defaults to the last 12 months."""
+    return await queries.budget_vs_actual(from_month, to_month, group_by, department_id, account_number, limit)
+
+
+@tool
+async def account_balances(
+    from_date: Day = None, to_date: Day = None,
+    account_from: Annotated[int | None, Field(description="First account number, e.g. 3000 for revenue.")] = None,
+    account_to: Annotated[int | None, Field(description="Last account number.")] = None,
+    department_id: Annotated[int | None, Field(description="Filter by department id.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Trial balance: debit, credit and net amount per ledger account for a date range and account range."""
+    return await queries.account_balances(from_date, to_date, account_from, account_to, department_id, limit)
+
+
+@tool
+async def general_ledger(
+    from_date: Day = None, to_date: Day = None,
+    account_number: Annotated[int | None, Field(description="Exact account number.")] = None,
+    department_id: Annotated[int | None, Field(description="Department id.")] = None,
+    project_id: Annotated[int | None, Field(description="Project id (see list_projects).")] = None,
+    customer_id: Annotated[int | None, Field(description="Customer id (see list_customers).")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Individual ledger postings (newest first) with voucher, account, amount and dimensions. Use filters; results are capped."""
+    return await queries.general_ledger(from_date, to_date, account_number, department_id, project_id, customer_id, limit)
+
+
+@tool
+async def sales_summary(
+    from_date: Day = None, to_date: Day = None,
+    group_by: Annotated[str | None, Field(description="month (default), quarter, year, customer, segment, city or industry.")] = None,
+    segment: Annotated[str | None, Field(description="Enterprise, Mid-market or SMB.")] = None,
+    customer_id: Annotated[int | None, Field(description="Customer id.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Invoiced sales (net and gross, NOK) by invoice date, grouped by period, customer, segment, city or industry."""
+    return await queries.sales_summary(from_date, to_date, group_by, segment, customer_id, limit)
+
+
+@tool
+async def invoice_status(
+    status: Annotated[str | None, Field(description="OPEN, OVERDUE, PAID, CREDITED or WRITTEN_OFF.")] = None,
+    customer_id: Annotated[int | None, Field(description="Customer id.")] = None,
+    overdue_only: Annotated[bool | None, Field(description="Only overdue invoices.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Receivables: totals by invoice status plus the invoices themselves (largest open amount first), with due dates, payments, credits and write-offs."""
+    return await queries.invoice_status(status, customer_id, overdue_only, limit)
+
+
+@tool
+async def headcount(from_month: Month = None, to_month: Month = None) -> dict[str, Any]:
+    """Active employees per month. Defaults to the last 12 months."""
+    return await queries.headcount(from_month, to_month)
+
+
+@tool
+async def hours_summary(
+    from_date: Day = None, to_date: Day = None,
+    group_by: Annotated[str | None, Field(description="month (default), project, employee, activity or department.")] = None,
+    project_id: Annotated[int | None, Field(description="Project id.")] = None,
+    employee_id: Annotated[int | None, Field(description="Employee id.")] = None,
+    activity_type: Annotated[str | None, Field(description="BILLABLE, INTERNAL, VACATION, SICK, CHILD_CARE_LEAVE, FLEX_LEAVE, PARENTAL_LEAVE or WELFARE_LEAVE.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Registered hours (total and billable) grouped by month, project, employee, activity or department."""
+    return await queries.hours_summary(from_date, to_date, group_by, project_id, employee_id, activity_type, limit)
+
+
+@tool
+async def payroll_summary(from_month: Month = None, to_month: Month = None, granularity: Gran = None) -> dict[str, Any]:
+    """Payslip totals and number of employees paid per month, quarter or year (no individual salaries). Defaults to the last 12 months."""
+    return await queries.payroll_summary(from_month, to_month, granularity)
+
+
+@tool
+async def list_customers(
+    search: Annotated[str | None, Field(description="Part of a name, customer number or industry.")] = None,
+    segment: Annotated[str | None, Field(description="Enterprise, Mid-market or SMB.")] = None,
+    active_only: Annotated[bool | None, Field(description="Only active customers.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Find customers and their ids (name, segment, city, industry, onboarding and churn dates)."""
+    return await queries.list_customers(search, segment, active_only, limit)
+
+
+@tool
+async def list_suppliers(search: Annotated[str | None, Field(description="Part of a supplier name.")] = None, limit: Rows = None) -> dict[str, Any]:
+    """Find suppliers and their ids."""
+    return await queries.list_suppliers(search, limit)
+
+
+@tool
+async def list_projects(
+    search: Annotated[str | None, Field(description="Part of a project name or number.")] = None,
+    customer_id: Annotated[int | None, Field(description="Customer id.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Find projects and their ids, with customer, dates and total and billable hours."""
+    return await queries.list_projects(search, customer_id, limit)
+
+
+@tool
+async def list_employees(
+    department_id: Annotated[int | None, Field(description="Department id.")] = None,
+    active_only: Annotated[bool | None, Field(description="Only currently employed.")] = None,
+    limit: Rows = None,
+) -> dict[str, Any]:
+    """Find employees and their ids (synthetic names, department, employment type and dates; no personal identifiers)."""
+    return await queries.list_employees(department_id, active_only, limit)
+
+
+@tool
+async def list_departments() -> dict[str, Any]:
+    """List departments with ids and employee counts."""
+    return await queries.list_departments()
+
+
+@tool
+async def product_catalog() -> dict[str, Any]:
+    """The company's products (with sales prices) and consulting services (billing model, base prices per customer size)."""
+    return await queries.product_catalog()
+
+
+@tool
+async def exchange_rates(
+    currency: Annotated[str | None, Field(description="EUR or USD; omit for both.")] = None,
+    from_date: Day = None, to_date: Day = None, limit: Rows = None,
+) -> dict[str, Any]:
+    """Daily NOK exchange rates for EUR and USD (Norges Bank), newest first."""
+    return await queries.exchange_rates(currency, from_date, to_date, limit)
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(request: Request) -> JSONResponse:
+    try:
+        await asyncio.wait_for(db.fetchval("SELECT 1"), 5)
+        return JSONResponse({"status": "ok", "database": "ok"})
+    except Exception:  # noqa: BLE001 - health check reports any failure without details
+        return JSONResponse({"status": "degraded", "database": "unreachable"}, status_code=503)
+
+
+@mcp.custom_route("/", methods=["GET"])
+async def landing(request: Request) -> PlainTextResponse:
+    return PlainTextResponse(
+        "NorFinGen MCP server (read-only, synthetic data).\n"
+        f"Connect an MCP client with Streamable HTTP to https://{PUBLIC_HOST}/mcp\n"
+        "Docs: see docs/MCP_SERVER.md in the NorFinGen-TPX repository.\n"
+    )
+
+
+app = RateLimitMiddleware(mcp.streamable_http_app())
