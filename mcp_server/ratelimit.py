@@ -7,9 +7,11 @@ import json
 import time
 from collections import defaultdict, deque
 
-PER_IP_PER_MINUTE = 40
-PER_IP_PER_DAY = 1500
-GLOBAL_PER_MINUTE = 300
+# Hosted connectors (Claude.ai, ChatGPT) call from the provider's servers, so many users share a few IPs: the per-IP limits are generous
+# on purpose and the global ceiling is what really protects the database (mcp_reader has 5 connections, queries take milliseconds).
+PER_IP_PER_MINUTE = 150
+PER_IP_PER_DAY = 6000
+GLOBAL_PER_MINUTE = 600
 MAX_TRACKED_IPS = 5000
 
 

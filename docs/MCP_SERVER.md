@@ -15,7 +15,12 @@ Claude Code:
 claude mcp add --transport http norfingen https://norfingen-mcp.fly.dev/mcp
 ```
 
-Claude.ai / Claude Desktop: Settings → Connectors → Add custom connector → URL above.
+Claude.ai / Claude Desktop: Settings → Connectors → Add custom connector → URL above (no authentication).
+
+ChatGPT: Settings → Connectors → (enable developer mode if asked) → add a custom MCP connector → URL above, authentication "none". Plan availability and menu names change; check OpenAI's current MCP documentation.
+
+Cursor: Settings → MCP → add a server of type "streamable http" with the URL above, or in `mcp.json`: `{"mcpServers": {"norfingen": {"url": "https://norfingen-mcp.fly.dev/mcp"}}}`.
+
 Clients that only speak stdio (older Cursor/Claude Desktop configs): `npx mcp-remote https://norfingen-mcp.fly.dev/mcp`.
 
 ## Tools (19, all read-only)
@@ -36,7 +41,7 @@ There is deliberately no free-form SQL tool. Months are `YYYY-MM`, dates `YYYY-M
 |---|---|
 | Database role | `mcp_reader`: `SELECT` on an explicit allowlist of 25 tables and 6 views, RLS policies `mcp_reader_read`, no write grants, not a member of `analyst` (so no access to `api_keys`, `export_requests`, `db_access_requests`, `generation_state`), `CONNECTION LIMIT 5`, `statement_timeout 10s`, `default_transaction_read_only` |
 | Application | No SQL accepted. Every argument is validated and passed as a bind parameter; column/expression choices come from fixed dictionaries. Personal-looking columns (national id, bank account, birth date, e-mail, phone, street address) are never selected |
-| Abuse | Per IP: 40 requests/minute and 1500/day; global 300/minute; 64 KB request body; max 3 concurrent queries; 8 s query timeout; DNS-rebinding protection (allowed Host header) |
+| Abuse | Per IP: 150 requests/minute and 6000/day (generous, because hosted connectors share a few provider IPs); global 600/minute, which is the real protection of the database; 64 KB request body; max 3 concurrent queries; 8 s query timeout; DNS-rebinding protection (allowed Host header) |
 | Infrastructure | Separate Fly app, unprivileged container user, secret only in `fly secrets`, machine stops when idle |
 
 Known limits: rate limits live in process memory (one machine); the role can still create temporary tables (`PUBLIC` has `TEMP` on the database), which the server never does.

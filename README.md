@@ -56,6 +56,14 @@ day — this is not a static dataset.
   [docs/EDU_ACCESS.md](docs/EDU_ACCESS.md) for students/coursework, and
   [docs/LIVE_CONNECTION.md](docs/LIVE_CONNECTION.md) for the live DB path.
 
+- **AI assistants (MCP server):** ask Claude, ChatGPT, Cursor or any other
+  MCP-capable assistant questions about the live books — P&L, balance
+  sheet, budget vs actual, invoices, hours, payroll. No login, read-only,
+  synthetic data. Add the URL `https://norfingen-mcp.fly.dev/mcp` as a
+  custom connector, or for Claude Code:
+  `claude mcp add --transport http norfingen https://norfingen-mcp.fly.dev/mcp`.
+  Tools, limits and security design: [docs/MCP_SERVER.md](docs/MCP_SERVER.md)
+
 ## Current scale
 
 - 17 employees, 47 active customers (50 total across the company's history)
@@ -78,7 +86,8 @@ modeled on the Tripletex API
 Generator (Python, deterministic seeding) writes to a Supabase
 PostgreSQL database via a daily GitHub Actions job. From there, data
 flows to: (a) a public analytics report (static site), (b) BI-ready
-read-only access for external tools, (c) Excel/CSV export. See
+read-only access for external tools, (c) Excel/CSV export, (d) a public
+MCP server for AI assistants. See
 [docs/DATA_DICTIONARY.md](docs/DATA_DICTIONARY.md) for the full schema.
 
 ## Project history
