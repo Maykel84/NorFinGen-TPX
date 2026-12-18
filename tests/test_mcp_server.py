@@ -298,3 +298,17 @@ def test_icon_routes_serve_images():
 
 def test_server_advertises_icons():
     assert mcp._mcp_server.icons and {i.mimeType for i in mcp._mcp_server.icons} == {"image/png", "image/svg+xml"}
+
+
+# ───────────────────────────────────────────── landing page
+
+def test_landing_page_is_html_with_icon_and_connect_info():
+    from mcp_server.server import app
+    response = TestClient(app).get("/")
+    assert response.status_code == 200 and response.headers["content-type"].startswith("text/html")
+    body = response.text
+    assert "NorFinGen MCP server" in body and "/icon.png" in body and "https://norfingen-mcp.fly.dev/mcp" in body
+    assert "income_statement" in body and "(19, all read-only)" in body
+    assert "default-src 'none'" in response.headers["content-security-policy"]
+    assert "<script" not in body  # no JavaScript, nothing to inject into
+    assert "{host}" not in body and "{tools}" not in body  # template fully rendered

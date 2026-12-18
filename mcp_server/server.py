@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from html import escape
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -17,7 +18,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import Icon, ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.responses import HTMLResponse, JSONResponse, Response
 
 from mcp_server import db, queries
 from mcp_server.ratelimit import RateLimitMiddleware
@@ -297,13 +298,65 @@ for _path, (_file, _type) in _ASSETS.items():
     mcp.custom_route(_path, methods=["GET"])(_asset_route(_file, _type))
 
 
+_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NorFinGen MCP server</title>
+<link rel="icon" href="/favicon.ico" sizes="any"><link rel="icon" href="/icon.svg" type="image/svg+xml"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="description" content="Public read-only MCP server over a live, synthetic Norwegian IT company ledger. Connect it to Claude, ChatGPT or Cursor.">
+<style>
+:root{{color-scheme:light dark;--bg:#f6f8fa;--card:#fff;--text:#14232e;--muted:#5b6b77;--line:#dbe3e9;--accent:#0b3d5c;--code:#eef3f6}}
+@media(prefers-color-scheme:dark){{:root{{--bg:#0e1a22;--card:#14232e;--text:#e8eff3;--muted:#93a5b1;--line:#243645;--accent:#5fd4c4;--code:#0e1a22}}}}
+*{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}}
+main{{max-width:760px;margin:0 auto;padding:40px 20px 64px}}
+header{{display:flex;gap:18px;align-items:center;margin-bottom:8px}}header img{{width:72px;height:72px;border-radius:16px}}
+h1{{margin:0;font-size:1.9rem}}.tag{{margin:2px 0 0;color:var(--muted)}}
+section{{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-top:18px}}
+h2{{margin:0 0 10px;font-size:1.1rem;color:var(--accent)}}p{{margin:8px 0}}
+pre,code{{font:13.5px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace}}pre{{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:10px 12px;overflow-x:auto;margin:8px 0}}
+code{{background:var(--code);padding:1px 5px;border-radius:5px}}pre code{{background:none;padding:0}}
+ul{{margin:6px 0;padding-left:20px}}li{{margin:3px 0}}a{{color:var(--accent)}}.muted{{color:var(--muted);font-size:.92rem}}
+.tools{{columns:2;column-gap:28px}}@media(max-width:560px){{.tools{{columns:1}}}}
+</style></head><body><main>
+<header><img src="/icon.png" alt="NorFinGen icon" width="72" height="72"><div><h1>NorFinGen MCP server</h1>
+<p class="tag">Ask your AI assistant about a live, synthetic company ledger.</p></div></header>
+<section><h2>What this is</h2>
+<p>A public, <strong>read-only</strong> <a href="https://modelcontextprotocol.io">Model Context Protocol</a> server over the NorFinGen database:
+the books of a fictitious Norwegian IT consultancy, March 2019 to today, in NOK. Double-entry ledger, invoices, payroll, hours, projects and budgets.
+The data is synthetic and grows daily. No sign-in, no key.</p></section>
+<section><h2>Connect it</h2>
+<p>Server URL (Streamable HTTP, no authentication):</p><pre><code>https://{host}/mcp</code></pre>
+<ul>
+<li><strong>Claude.ai / Claude Desktop:</strong> Settings &rarr; Connectors &rarr; Add custom connector, paste the URL.</li>
+<li><strong>Claude Code:</strong> <code>claude mcp add --transport http norfingen https://{host}/mcp</code></li>
+<li><strong>ChatGPT:</strong> add a custom MCP connector with the URL, authentication &ldquo;none&rdquo; (menu names and plan availability change).</li>
+<li><strong>Cursor:</strong> Settings &rarr; MCP &rarr; add a streamable-http server with the URL.</li>
+<li><strong>stdio-only clients:</strong> <code>npx mcp-remote https://{host}/mcp</code></li>
+</ul>
+<p class="muted">Opening <code>/mcp</code> in a browser shows a protocol error; it is meant for MCP clients. Then try: &ldquo;Compare revenue and operating result per quarter for 2025.&rdquo;</p></section>
+<section><h2>Tools ({count}, all read-only)</h2><ul class="tools">{tools}</ul>
+<p class="muted">There is no free-form SQL. Results are capped at 200 rows. Personal-looking columns are never exposed.</p></section>
+<section><h2>More</h2><ul>
+<li><a href="https://github.com/Maykel84/NorFinGen-TPX">Source code and docs</a> (see <code>docs/MCP_SERVER.md</code>)</li>
+<li><a href="https://norfingen-analytics.streamlit.app/">Live analytics report</a></li>
+<li><a href="https://norfingen-api.fly.dev/docs">REST API</a> and <a href="https://norfingen-api.fly.dev/portal">self-service portal</a></li>
+<li><a href="/health/db">Service status</a></li></ul></section>
+</main></body></html>
+"""
+
+_PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "public, max-age=300",
+}
+
+
 @mcp.custom_route("/", methods=["GET"])
-async def landing(request: Request) -> PlainTextResponse:
-    return PlainTextResponse(
-        "NorFinGen MCP server (read-only, synthetic data).\n"
-        f"Connect an MCP client with Streamable HTTP to https://{PUBLIC_HOST}/mcp\n"
-        "Docs: see docs/MCP_SERVER.md in the NorFinGen-TPX repository.\n"
-    )
+async def landing(request: Request) -> HTMLResponse:
+    tools = await mcp.list_tools()
+    items = "".join(f"<li><code>{escape(t.name)}</code></li>" for t in tools)
+    body = _PAGE.format(host=escape(PUBLIC_HOST), count=len(tools), tools=items)
+    return HTMLResponse(body, headers=_PAGE_HEADERS)
 
 
 app = RateLimitMiddleware(mcp.streamable_http_app())

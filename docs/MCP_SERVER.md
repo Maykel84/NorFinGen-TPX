@@ -23,7 +23,9 @@ Cursor: Settings → MCP → add a server of type "streamable http" with the URL
 
 Clients that only speak stdio (older Cursor/Claude Desktop configs): `npx mcp-remote https://norfingen-mcp.fly.dev/mcp`.
 
-## Icon
+## Landing page and icon
+
+Opening `https://norfingen-mcp.fly.dev/` in a browser shows a landing page (icon, description, connection instructions, tool list). It is static HTML without JavaScript, served with a strict Content-Security-Policy. It is for people; AI clients never show it.
 
 The server advertises an icon in its MCP `initialize` response (`icons`: PNG and SVG) and serves `/favicon.ico`, `/icon.png`, `/icon.svg` and `/apple-touch-icon.png` from `mcp_server/static/`. Which client shows it, and where, is up to the client.
 
