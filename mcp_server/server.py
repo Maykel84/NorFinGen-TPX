@@ -9,14 +9,15 @@ import asyncio
 import logging
 import os
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Annotated, Any
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import ToolAnnotations
+from mcp.types import Icon, ToolAnnotations
 from pydantic import Field
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse
+from starlette.responses import JSONResponse, PlainTextResponse, Response
 
 from mcp_server import db, queries
 from mcp_server.ratelimit import RateLimitMiddleware
@@ -37,9 +38,22 @@ hours_summary, payroll_summary, headcount) for analysis, list_* tools to find id
 Months are YYYY-MM, dates are YYYY-MM-DD. Results are capped; narrow the filters if a result says it was truncated.
 """
 
+_STATIC = Path(__file__).resolve().parent / "static"
+_ASSETS = {  # URL path -> (file, content type)
+    "/favicon.ico": ("favicon.ico", "image/x-icon"),
+    "/icon.png": ("icon.png", "image/png"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+    "/apple-touch-icon.png": ("apple-touch-icon.png", "image/png"),
+}
+
 mcp = FastMCP(
     "NorFinGen",
     instructions=INSTRUCTIONS,
+    website_url="https://github.com/Maykel84/NorFinGen-TPX",
+    icons=[
+        Icon(src=f"https://{PUBLIC_HOST}/icon.png", mimeType="image/png", sizes=["256x256"]),
+        Icon(src=f"https://{PUBLIC_HOST}/icon.svg", mimeType="image/svg+xml", sizes=["any"]),
+    ],
     stateless_http=True,
     json_response=True,
     max_request_body_size=64 * 1024,
@@ -268,6 +282,19 @@ async def health_db(request: Request) -> JSONResponse:
     except Exception as exc:  # noqa: BLE001 - report any failure without details to the caller
         log.warning("database health check failed: %s: %s", type(exc).__name__, str(exc)[:200])
         return JSONResponse({"status": "degraded", "database": "unreachable"}, status_code=503)
+
+
+def _asset_route(filename: str, content_type: str):
+    data = (_STATIC / filename).read_bytes()
+
+    async def serve(request: Request) -> Response:
+        return Response(data, media_type=content_type, headers={"Cache-Control": "public, max-age=86400"})
+
+    return serve
+
+
+for _path, (_file, _type) in _ASSETS.items():
+    mcp.custom_route(_path, methods=["GET"])(_asset_route(_file, _type))
 
 
 @mcp.custom_route("/", methods=["GET"])

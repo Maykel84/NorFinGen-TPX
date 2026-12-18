@@ -23,6 +23,10 @@ Cursor: Settings → MCP → add a server of type "streamable http" with the URL
 
 Clients that only speak stdio (older Cursor/Claude Desktop configs): `npx mcp-remote https://norfingen-mcp.fly.dev/mcp`.
 
+## Icon
+
+The server advertises an icon in its MCP `initialize` response (`icons`: PNG and SVG) and serves `/favicon.ico`, `/icon.png`, `/icon.svg` and `/apple-touch-icon.png` from `mcp_server/static/`. Which client shows it, and where, is up to the client.
+
 ## Tools (19, all read-only)
 
 | Area | Tools |

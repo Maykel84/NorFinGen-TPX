@@ -282,3 +282,19 @@ def test_every_query_function_validates_before_touching_the_database():
     # Smoke check that the public query functions are coroutines with no **kwargs passthrough.
     for name, fn in inspect.getmembers(queries, inspect.iscoroutinefunction):
         assert not any(p.kind is inspect.Parameter.VAR_KEYWORD for p in inspect.signature(fn).parameters.values()), name
+
+
+# ───────────────────────────────────────────── icon
+
+def test_icon_routes_serve_images():
+    from mcp_server.server import app
+    client = TestClient(app)
+    for path, ctype, magic in (("/icon.png", "image/png", b"\x89PNG"), ("/apple-touch-icon.png", "image/png", b"\x89PNG"),
+                               ("/favicon.ico", "image/x-icon", b"\x00\x00\x01\x00"), ("/icon.svg", "image/svg+xml", b"<svg")):
+        response = client.get(path)
+        assert response.status_code == 200 and response.headers["content-type"].startswith(ctype), path
+        assert response.content.startswith(magic), path
+
+
+def test_server_advertises_icons():
+    assert mcp._mcp_server.icons and {i.mimeType for i in mcp._mcp_server.icons} == {"image/png", "image/svg+xml"}
