@@ -4,7 +4,7 @@ A public, read-only [Model Context Protocol](https://modelcontextprotocol.io) se
 AI assistant and ask questions about the (synthetic) books of the fictitious Norwegian IT company. No login, no key.
 
 - Code: `mcp_server/` (Python, official `mcp` SDK, Streamable HTTP, stateless)
-- Endpoint: `https://norfingen-mcp.fly.dev/mcp` (health: `/health`)
+- Endpoint: `https://norfingen-mcp.fly.dev/mcp` (liveness: `/health`, database check: `/health/db`)
 - Database role: `mcp_reader` (created by `scripts/setup_mcp_reader.py`, grants in `src/norfingen/db/schema.sql`)
 
 ## Connecting
@@ -46,7 +46,7 @@ Known limits: rate limits live in process memory (one machine); the role can sti
 ```bash
 fly apps create norfingen-mcp
 fly secrets set MCP_READER_DATABASE_URL='postgresql://mcp_reader.<project_ref>:<password>@<pooler-host>:5432/postgres' --app norfingen-mcp
-fly deploy --config mcp_server/fly.toml
+fly deploy --config fly.mcp.toml
 ```
 
 The password comes from `scripts/setup_mcp_reader.py` (printed once). Rotating it means re-running the script and updating the secret.

@@ -22,6 +22,7 @@ from mcp_server import db, queries
 from mcp_server.ratelimit import RateLimitMiddleware
 from mcp_server.validation import InputError
 
+logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("norfingen.mcp")
 
 PUBLIC_HOST = os.environ.get("MCP_PUBLIC_HOST", "norfingen-mcp.fly.dev")
@@ -254,10 +255,18 @@ async def exchange_rates(
 
 @mcp.custom_route("/health", methods=["GET"])
 async def health(request: Request) -> JSONResponse:
+    """Liveness only (used by the Fly health check): the process is up. Does not touch the database."""
+    return JSONResponse({"status": "ok"})
+
+
+@mcp.custom_route("/health/db", methods=["GET"])
+async def health_db(request: Request) -> JSONResponse:
+    """Deep check: can the server run a query as mcp_reader? Logs the error class and message (never the connection string)."""
     try:
         await asyncio.wait_for(db.fetchval("SELECT 1"), 5)
         return JSONResponse({"status": "ok", "database": "ok"})
-    except Exception:  # noqa: BLE001 - health check reports any failure without details
+    except Exception as exc:  # noqa: BLE001 - report any failure without details to the caller
+        log.warning("database health check failed: %s: %s", type(exc).__name__, str(exc)[:200])
         return JSONResponse({"status": "degraded", "database": "unreachable"}, status_code=503)
 
 

@@ -1,5 +1,6 @@
 # Fly.io deployment of the public MCP server (separate app from norfingen-api).
-# Deploy from the repo root:  fly deploy --config mcp_server/fly.toml
+# Deploy from the repo root:  fly deploy --config fly.mcp.toml
+# (kept in the repo root, next to fly.toml, so the build context is the repo root and the Dockerfile path below resolves)
 # Secret (never in the repo):  fly secrets set MCP_READER_DATABASE_URL=... --app norfingen-mcp
 
 app = "norfingen-mcp"
