@@ -14,8 +14,11 @@ from pydantic import BaseModel, ConfigDict
 
 
 class ActivityType(str, Enum):
-    BILLABLE = "BILLABLE"  # billable — assigned to a customer project
-    INTERNAL = "INTERNAL"  # internal — meetings, admin
+    BILLABLE = "BILLABLE"  # billed by the hour (service S04) — assigned to an S04 project; the hours equal the invoiced quantity
+    CONTRACT = "CONTRACT"  # round 5a: work inside a subscription (S01-S03: helpdesk, monitoring, administration, onboarding) on the
+    # customer's project. NOT billed by the hour (the subscription fee pays for it) but PRODUCTIVE: it counts in the utilisation
+    # (BILLABLE + CONTRACT) / (BILLABLE + CONTRACT + INTERNAL). Before round 5a this work was logged as BILLABLE.
+    INTERNAL = "INTERNAL"  # internal — meetings, admin, training, sales; with a project_id: non-billable time ON a project (review, escalation)
     SICK = "SICK"  # sick leave — both short self-certified days (hours_generator's
     # daily coin flip) and longer certified blocks (see generators/leave_events.py)
     VACATION = "VACATION"  # ferie — the statutory 25 days/year (see generators/vacation.py). NOT paid via

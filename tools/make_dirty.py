@@ -463,7 +463,7 @@ def sales_and_hours(cur, rng: random.Random, truth: Truth) -> None:
         truth.add(f, "hours_before_project_start", "hour_entries", hid, "project_id", project, dirty, f"Hours booked on project {dirty} before the project had started",
                   "hour_entries.date < projects.start_date", "medium")
 
-    cur.execute("SELECT id, date FROM hour_entries WHERE EXTRACT(ISODOW FROM date) < 6 AND activity_type IN ('BILLABLE', 'INTERNAL') ORDER BY id")
+    cur.execute("SELECT id, date FROM hour_entries WHERE EXTRACT(ISODOW FROM date) < 6 AND activity_type IN ('BILLABLE', 'CONTRACT', 'INTERNAL') ORDER BY id")
     done = 0
     for hid, day in pick(rng, cur.fetchall(), COUNTS["hours_weekend"] * 3, None):
         if done >= COUNTS["hours_weekend"]:

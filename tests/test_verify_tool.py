@@ -35,7 +35,7 @@ def test_a_statement_with_its_own_with_keeps_one_with_and_its_own_definitions():
 
 def test_the_extra_quality_checks_are_the_empirion_style_fields():
     ids = [c[0] for c in verify.EXTRA_CHECKS]
-    assert ids == ["Q1", "Q2", "Q3", "Q4", "Q5"]
+    assert ids == ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6"]
     assert all(sql.lstrip().upper().startswith(("SELECT", "WITH")) for _, _, sql in verify.EXTRA_CHECKS)
     names = [name for name, _ in verify.METRICS]
     for wanted in ("vouchers without lines", "unbalanced vouchers (count)", "unbalanced vouchers (sum of imbalance)",
@@ -49,10 +49,10 @@ def test_the_report_marks_failures_and_never_contains_an_address():
                verify.Result("T3", "broken", "ERROR", 0, ["boom"])]
     metrics = [("vouchers", 7258), ("newest voucher date", "2026-11-24")]
     table = verify.render_table(results)
-    assert "1/3 PASS" in table and "FAIL" in table and "ERROR" in table
+    assert "layer 1: 1/3 PASS" in table and "FAIL" in table and "ERROR" in table
     md = verify.render_markdown(results, metrics, "2026-11-24", "remote")
-    assert md.startswith("# Verification of 2026-11-24") and "**1/3 PASS**" in md and "2 not passing" in md
-    assert "## Failures" in md and "T2" in md and "| vouchers | 7258 |" in md
+    assert md.startswith("# Verification of 2026-11-24") and "layer 1: 1/3 PASS" in md and "**2 error(s)**" in md
+    assert "## Not passing" in md and "T2" in md and "| vouchers | 7258 |" in md
     assert "postgresql" not in md and "supabase" not in md.lower()   # the address is never written
 
 

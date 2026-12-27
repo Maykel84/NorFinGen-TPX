@@ -197,10 +197,10 @@ async def hours_summary(
     group_by: Annotated[str | None, Field(description="month (default), project, employee, activity or department.")] = None,
     project_id: Annotated[int | None, Field(description="Project id.")] = None,
     employee_id: Annotated[int | None, Field(description="Employee id.")] = None,
-    activity_type: Annotated[str | None, Field(description="BILLABLE, INTERNAL, VACATION, SICK, CHILD_CARE_LEAVE, FLEX_LEAVE, PARENTAL_LEAVE or WELFARE_LEAVE.")] = None,
+    activity_type: Annotated[str | None, Field(description="BILLABLE, CONTRACT, INTERNAL, VACATION, SICK, CHILD_CARE_LEAVE, FLEX_LEAVE, PARENTAL_LEAVE or WELFARE_LEAVE.")] = None,
     limit: Rows = None,
 ) -> dict[str, Any]:
-    """Registered hours (total and billable) grouped by month, project, employee, activity or department."""
+    """Registered hours (total, billable and contract) grouped by month, project, employee, activity or department."""
     return await queries.hours_summary(from_date, to_date, group_by, project_id, employee_id, activity_type, limit)
 
 

@@ -162,7 +162,7 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
 
     if not skip_setup:
         ensure_schema()
-        seed_reference_data()
+        seed_reference_data(as_of=target_date)
 
     stats = {
         "orders": 0, "supplier_invoices": 0, "operating_costs": 0,
@@ -325,7 +325,7 @@ def run_catch_up(today: Optional[date] = None, skip_setup: bool = False) -> dict
         today = date.today()
     if not skip_setup:
         ensure_schema()
-        seed_reference_data()
+        seed_reference_data(as_of=today)
 
     watermark = get_watermark()
     if watermark is None:

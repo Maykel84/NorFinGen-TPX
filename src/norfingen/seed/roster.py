@@ -78,6 +78,12 @@ class ProjectSeed:
     name: str
     customer_id: int  # numeric customer id (FK -> CustomerSeed, see numeric_id)
     start_date: date
+    # Round 5a. The 50 subscription projects (PRJ001-PRJ050, 1:1 with the customers, "IT-tjenester") are continuous: no end_date here (it
+    # comes from the customer's churn / bankruptcy, see repository.seed_projects). The S04 projects (PRJ051+) have a fixed window.
+    project_type: str = "SUBSCRIPTION"  # SUBSCRIPTION (S01-S03, continuous) | S04 (billed by the hour, start and end)
+    end_date: Optional[date] = None  # S04 projects only
+    status: str = "ACTIVE"  # S04 projects: COMPLETED once finished
+    planned_hours: Optional[float] = None  # S04 projects: the invoiced quantity = the BILLABLE hours logged on the project
 
 
 @dataclass(frozen=True)
@@ -599,6 +605,44 @@ PROJECTS: list[ProjectSeed] = [
 ]
 
 
+# Round 5a: the S04 projects - work billed by the hour, with a start and an end. One per large hourly invoice (80-200 h, the ONE_OFF_LARGE_PROJECT
+# event of order_generator.py): (customer, invoice date, invoiced hours). The project starts on the first working day of the month before the
+# invoice and ends on the last working day before the invoice. The BILLABLE hours logged on it equal the invoiced quantity exactly
+# (hours_generator.s04_day_hours). tests/test_round5a_hours.py compares this list with the invoices order_generator really produces.
+S04_LARGE_PROJECT_INVOICES: list[tuple[str, date, float]] = [
+    ("K01", date(2020, 5, 26), 200.0),
+    ("K01", date(2020, 7, 26), 115.5),
+    ("K10", date(2023, 1, 26), 158.5),
+    ("K11", date(2023, 3, 26), 174.4),
+    ("K16", date(2024, 12, 26), 82.1),
+    ("K21", date(2026, 2, 26), 105.0),
+    ("K16", date(2026, 3, 26), 194.6),
+    ("K20", date(2026, 8, 26), 173.9),
+    ("K14", date(2026, 11, 26), 187.6),
+]
+
+
+def _s04_projects() -> list[ProjectSeed]:
+    from datetime import timedelta
+
+    from norfingen.seed.workdays import next_working_day, previous_working_day
+
+    out = []
+    for index, (customer_number, invoice_date, hours) in enumerate(S04_LARGE_PROJECT_INVOICES):
+        name = next(c.name for c in CUSTOMERS if c.number == customer_number)
+        start = next_working_day((date(invoice_date.year, invoice_date.month, 1) - timedelta(days=1)).replace(day=1))
+        out.append(ProjectSeed(
+            f"PRJ{51 + index:03d}", f"Digitalisering — {name} ({invoice_date:%Y-%m})", int(customer_number[1:]), start,
+            project_type="S04", end_date=previous_working_day(invoice_date - timedelta(days=1)), status="COMPLETED",
+            planned_hours=hours,
+        ))
+    return out
+
+
+S04_PROJECTS: list[ProjectSeed] = _s04_projects()
+ALL_PROJECTS: list[ProjectSeed] = PROJECTS + S04_PROJECTS
+
+
 PRODUCTS: list[ProductSeed] = [
     # Prices reduced ~17% (2026-07) to close the operating margin gap down to
     # the target 15-25% band (previously ~33% — operating costs too low
@@ -1110,14 +1154,14 @@ def service_by_code(code: str) -> Service:
 
 
 def project_by_number(number: str) -> ProjectSeed:
-    for p in PROJECTS:
+    for p in ALL_PROJECTS:
         if p.number == number:
             return p
     raise KeyError(f"Unknown project number: {number}")
 
 
 def project_by_id(project_id: int) -> ProjectSeed:
-    """The inverse of numeric_id() for projects — project_id (1-45) -> ProjectSeed."""
+    """The inverse of numeric_id() for projects — project_id (1-50 subscription, 51+ S04) -> ProjectSeed."""
     return project_by_number(f"PRJ{project_id:03d}")
 
 

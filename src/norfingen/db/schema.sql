@@ -237,6 +237,10 @@ CREATE TABLE IF NOT EXISTS projects (
     description TEXT
 );
 
+-- Round 5a: SUBSCRIPTION (the 50 continuous "IT-tjenester" projects, one per customer) or S04 (billed by the hour, with a start and an end).
+-- status: ACTIVE | CLOSED (the customer left, end_date = its last day) | COMPLETED (a finished S04 project).
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS project_type VARCHAR(20) NOT NULL DEFAULT 'SUBSCRIPTION';
+
 -- Round 4, step 6 (analytical dimensions): every operating posting (accounts 3000-7999) carries a department, revenue and project labour also a project
 -- (generators/dimensions.py). Splitting a line by department/project can produce two lines of the same account and amount in one voucher, so the old
 -- UNIQUE (voucher_id, account_number, amount) became a unique index that includes the two dimensions (NULL counted as 0).
@@ -885,6 +889,27 @@ JOIN accounts a ON a.number = COALESCE(pl.account_number, ac.account_number)
 JOIN departments d ON d.id = COALESCE(pl.department_id, ac.department_id);
 
 GRANT SELECT ON v_sales_flat, v_pl_monthly, v_invoice_status, v_balance_monthly, v_headcount_monthly, v_budget_vs_actual TO analyst;
+
+-- Round 5a, decision D1: revenue by service (S01-S04) WITHOUT splitting account 3000. Invoice lines -> products.service_code, by invoice month,
+-- minus the credit notes (month of the credit date), allocated over the services of the credited invoice in proportion to its lines. The total
+-- per month equals account 3000 (tools/verify.py, L2-14).
+CREATE OR REPLACE VIEW v_revenue_by_service WITH (security_invoker = true) AS
+WITH lines AS (
+    SELECT o.id AS order_id, o.order_date, COALESCE(pr.service_code, '(none)') AS service_code, SUM(ol.amount_excluding_vat_currency) AS net
+    FROM orders o JOIN order_lines ol ON ol.order_id = o.id LEFT JOIN products pr ON pr.id = ol.product_id
+    GROUP BY 1, 2, 3
+), shares AS (
+    SELECT order_id, service_code, net, SUM(net) OVER (PARTITION BY order_id) AS order_net FROM lines
+)
+SELECT month, service_code, ROUND(SUM(revenue), 2) AS revenue
+FROM (
+    SELECT TO_CHAR(order_date, 'YYYY-MM') AS month, service_code, net AS revenue FROM lines
+    UNION ALL
+    SELECT TO_CHAR(c.credit_date, 'YYYY-MM'), s.service_code, -c.net_amount * s.net / NULLIF(s.order_net, 0)
+    FROM credit_notes c JOIN shares s ON s.order_id = c.order_id
+) x
+GROUP BY 1, 2;
+GRANT SELECT ON v_revenue_by_service TO analyst;
 
 -- ─────────────────────────────────────────────────── No access for the Supabase API roles (security audit 2026-09-04)
 --

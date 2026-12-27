@@ -1,8 +1,11 @@
 """HourEntry — daily timesheet generator (Layer 2/3, Tier 4).
 
-Logs hours for every active employee except E05 (System Architect — a
-technical/architectural role, deliberately excluded from ALL hour tracking,
-set before Phase 4 — see NON_BILLABLE_OVERRIDES). Department-dependent model:
+Logs hours for EVERY active employee. (Until round 5a E05, the System Architect, was deliberately excluded from all hour tracking
+- NON_BILLABLE_OVERRIDES = {5}; round 5a removed that exception: E05 is a Teknologi consultant like the others, with one difference kept
+on purpose - he is not a candidate for the long-term leave events of leave_events.py, so nobody else's leave moved.)
+Round 5a also: no hours on Norwegian public holidays (seed.workdays.is_hours_day), the support work is CONTRACT (subscription work, productive
+but not billed by the hour; it was BILLABLE), BILLABLE is only the S04 hourly projects (S04_PROJECTS: hours = the invoiced quantity), and part
+of the time on a customer's project is non-billable INTERNAL time ON the project (review, escalation). Department-dependent model:
   - Leveranse/Teknologi (billable — see is_billable_employee): the Phase 6
     ticketing/project model below.
   - Salg (generate_salg_daily_hours): irregular, episodic — only logs on
@@ -43,8 +46,10 @@ select_active_onboarding_clients)."""
 from __future__ import annotations
 
 import calendar
+import math
 import random
 from datetime import date, timedelta
+from functools import lru_cache
 
 from norfingen.generators.client_events import event_aware_is_customer_active, hardship_ticket_multiplier_for
 from norfingen.generators.company_events import unprofitable_quarter_ticket_multiplier
@@ -54,20 +59,24 @@ from norfingen.generators.macro_shock import apply_macro_shock_multiplier
 from norfingen.generators.seasonality import fellesferie_activity_multiplier
 from norfingen.generators.vacation import is_vacation_day
 from norfingen.models.hours import ActivityType, HourEntry
+from norfingen.seed.payroll import active_employees
 from norfingen.seed.roster import (
     CustomerSeed,
     EmployeeSeed,
     SEGMENT_HOURS_PER_MONTH,
     UTILIZATION_TARGET,
     HOURS_PER_YEAR_PER_CONSULTANT,
+    S04_PROJECTS,
+    ProjectSeed,
     active_customers,
     employee_by_id,
+    numeric_id,
     project_for_customer,
 )
-from norfingen.seed.workdays import is_working_day  # noqa: F401 - re-exported, tests/run_backfill import it from here
+from norfingen.seed.workdays import is_hours_day, is_working_day
 
 BILLABLE_DEPARTMENTS = {2, 3}  # Leveranse, Teknologi
-NON_BILLABLE_OVERRIDES = {5}  # E05 System Architect — excluded from ALL hour tracking (set before Phase 4)
+NON_BILLABLE_OVERRIDES: frozenset[int] = frozenset()  # round 5a: empty. Was {5} (E05 System Architect, excluded from ALL hour tracking)
 SALG_DEPARTMENT = 1
 LEVERANSE_DEPARTMENT = 2
 TEKNOLOGI_DEPARTMENT = 3
@@ -76,14 +85,7 @@ OKONOMI_DEPARTMENT = 4
 FULL_WORKDAY_HOURS = 7.5
 SICK_PROBABILITY = 0.05  # short, self-certified single-day sick leave
 
-SALG_ACTIVITY_PROBABILITY_PER_DAY = 0.4
-SALG_HOURS_MIN = 1.5
-SALG_HOURS_MAX = 4.0
-
-OKONOMI_HOURS_MIN = 6.5
-OKONOMI_HOURS_MAX = 7.5
-OKONOMI_MONTH_END_MULTIPLIER = 1.3
-OKONOMI_MONTH_END_CAP_HOURS = 9.0
+OKONOMI_MONTH_END_HOURS = 9.0
 OKONOMI_MONTH_END_WORKING_DAYS = 3  # the last N working days of the month
 
 LEAVE_DESCRIPTIONS = {
@@ -108,8 +110,16 @@ TICKET_AVG_HOURS: dict[str, float] = {
     "Mid-market": 0.9,
     "SMB": 0.6,
 }
-TICKET_TARGET_BILLABLE_MIN = 5.5
-TICKET_TARGET_BILLABLE_MAX = 7.0
+# Round 5a: customer-facing hours per present consultant per day (CONTRACT + non-billable time on the project). The 5.5-7.0 h range was the
+# design target before, but the loop ran out of tickets first (<= 5 customers x ~1 h) and only ~3.3 h were logged, a 40 % utilisation. The
+# loop now tops the day up to the target (see generate_daily_support_hours); the range moved up a little to land the utilisation at 70-80 %.
+TICKET_TARGET_BILLABLE_MIN = 5.8
+TICKET_TARGET_BILLABLE_MAX = 7.2
+TOP_UP_STEP_HOURS = 0.25
+TOP_UP_MAX_HOURS_PER_CUSTOMER = 3.0
+PROJECT_NONBILLABLE_SHARE = 0.15  # of the hours on a customer's project: review / escalation / downtime, INTERNAL with the project_id
+S04_MAX_DAILY_BILLABLE = 6.0  # an S04 project day above this is shared between two or more consultants
+S04_PROJECT_NONBILLABLE_SHARE = 0.15  # extra INTERNAL time on the project on top of the invoiced hours (scoping, handover)
 TICKET_CLIENTS_PER_DAY_MIN = 2
 TICKET_CLIENTS_PER_DAY_MAX = 5
 
@@ -228,77 +238,97 @@ def select_active_onboarding_clients(customers: list[CustomerSeed], on_date: dat
     return onboarding_now[:CONCURRENT_ONBOARDING_CAPACITY]
 
 
+def _project_entries(customer: CustomerSeed, hours: float, on_date: date, employee_id: int) -> list[HourEntry]:
+    """The hours of one consultant on one customer's subscription project in a day: CONTRACT, plus (for blocks of an hour or more)
+    PROJECT_NONBILLABLE_SHARE of it as INTERNAL time ON the project (review, escalation)."""
+    project = project_for_customer(customer)
+    non_billable = round(hours * PROJECT_NONBILLABLE_SHARE * 4) / 4 if hours >= 1.0 else 0.0
+    entries = [HourEntry(
+        date=on_date, employee_id=employee_id, project_id=project.customer_id,
+        activity_type=ActivityType.CONTRACT, hours=round(hours - non_billable, 2),
+        description=f"Support — {customer.name}",
+    )]
+    if non_billable > 0:
+        entries.append(HourEntry(
+            date=on_date, employee_id=employee_id, project_id=project.customer_id,
+            activity_type=ActivityType.INTERNAL, hours=non_billable,
+            description=f"Gjennomgang / eskalering — {customer.name}",
+        ))
+    return entries
+
+
 def generate_daily_support_hours(
     employee_id: int,
     assigned_customers: list[CustomerSeed],
     on_date: date,
     rng: random.Random,
+    reserved_hours: float = 0.0,
 ) -> list[HourEntry]:
     """Phase 6, Task 3 — the ticketing model: a consultant serves several
     (TICKET_CLIENTS_PER_DAY_MIN..MAX) customers from their portfolio per day,
-    instead of one 6-7.5h block at a single customer (Phase 4). The billable
-    total aims for a random target (5.5-7.0h), the remainder up to 7.5h is
-    logged as INTERNAL. Used both for Leveranse (support for all customers)
-    and for Teknologi in the MAINTENANCE phase (dispersed maintenance) —
-    see the module-level docstring."""
+    instead of one 6-7.5h block at a single customer (Phase 4). Used both for
+    Leveranse (support for all customers) and for Teknologi in the MAINTENANCE
+    phase (dispersed maintenance) — see the module-level docstring.
+
+    Round 5a: the work is CONTRACT (subscription work) on the customer's project, with part of it as INTERNAL time on that project
+    (_project_entries); the day is topped up to its target (5.8-7.2 h x the activity multiplier) in steps of a quarter of an hour over the
+    customers served today (not the ones in a hardship), at most TOP_UP_MAX_HOURS_PER_CUSTOMER each - the loop alone stopped at ~3.3 h. What
+    is left of the 7.5 h is generic INTERNAL time (meetings, administration). `reserved_hours` are taken by an S04 project that day."""
+    available = round(FULL_WORKDAY_HOURS - reserved_hours, 2)
+    if available <= 0:
+        return []
     if not assigned_customers:
         return [HourEntry(
             date=on_date, employee_id=employee_id,
             activity_type=ActivityType.INTERNAL,
-            hours=FULL_WORKDAY_HOURS,
+            hours=available,
             description="Interne møter / administrasjon (no assigned customer)",
         )]
 
-    entries: list[HourEntry] = []
-    total_hours = 0.0
     # Phase 7, Tasks 1a/3c — fellesferie (July, ~50%) and UNPROFITABLE_QUARTER
-    # (company-wide, 0.85-0.95, whole quarter) reduce ticket volume.
-    #
-    # FIX (Task 4 — test_fellesferie_reduces_july_ticket_volume caught this
-    # as a regression): the multiplier originally (Task 1) scaled ONLY
-    # target_billable. In practice that almost never changed the outcome —
-    # the loop below is usually actually bound by n_clients_today (a ceiling
-    # of TICKET_CLIENTS_PER_DAY_MAX=5 x ~1h/ticket ≈ 5h, already below the
-    # unreduced target_billable of 5.5-7h), so reducing target_billable
-    # rarely mattered. The multiplier now also scales n_clients_today (the
-    # actual, binding ceiling) — target_billable remains as an extra
-    # safeguard in case of large customers/segments.
-    #
-    # Phase 7b, Task 1b — MACRO_SHOCK (COVID_2020, March-June 2020): stacks
-    # multiplicatively on top of the above (apply_macro_shock_multiplier),
-    # applies to ALL active customers simultaneously (a market-wide shock),
-    # not randomly rolled like TEMPORARY_HARDSHIP — a deterministically
-    # inserted historical fact for 2020, see macro_shock.py.
+    # (company-wide, 0.85-0.95, whole quarter) reduce ticket volume; the multiplier
+    # scales both the day's target and the number of customers served (the binding
+    # ceiling, see the FIX note in the git history of Task 4). Phase 7b, Task 1b —
+    # MACRO_SHOCK (COVID_2020, March-June 2020) stacks on top (apply_macro_shock_multiplier).
     activity_multiplier = fellesferie_activity_multiplier(on_date.month) * unprofitable_quarter_ticket_multiplier(on_date.year, on_date.month)
     activity_multiplier = apply_macro_shock_multiplier(on_date.year, on_date.month, activity_multiplier)
-    target_billable = rng.uniform(TICKET_TARGET_BILLABLE_MIN, TICKET_TARGET_BILLABLE_MAX) * activity_multiplier
+    target = min(rng.uniform(TICKET_TARGET_BILLABLE_MIN, TICKET_TARGET_BILLABLE_MAX) * activity_multiplier, available)
     n_clients_today = min(len(assigned_customers), rng.randint(TICKET_CLIENTS_PER_DAY_MIN, TICKET_CLIENTS_PER_DAY_MAX))
     n_clients_today = max(1, round(n_clients_today * activity_multiplier))
     todays_clients = rng.sample(assigned_customers, n_clients_today)
 
+    blocks: list[list] = []  # [customer, hours, hardship?]
+    total_hours = 0.0
     for customer in todays_clients:
-        if total_hours >= target_billable:
+        if total_hours >= target:
             break
         avg_hours = TICKET_AVG_HOURS[customer.segment]
         hours = round(rng.uniform(avg_hours * 0.6, avg_hours * 1.6) * 4) / 4  # rounded to 0.25h
-        # Phase 7, Task 2c — TEMPORARY_HARDSHIP: reduces THIS customer's
-        # ticket volume by 40-60% (not the consultant's whole day — other
-        # customers on the same day are unaffected).
-        hours = round(hours * hardship_ticket_multiplier_for(customer.number, on_date) * 4) / 4
-        hours = min(hours, round(target_billable - total_hours, 2))
+        # Phase 7, Task 2c — TEMPORARY_HARDSHIP: reduces THIS customer's ticket volume by 40-60%.
+        hardship = hardship_ticket_multiplier_for(customer.number, on_date)
+        hours = round(hours * hardship * 4) / 4
+        hours = min(hours, round(target - total_hours, 2))
         if hours < 0.25:
             continue
-        project = project_for_customer(customer)
-        entries.append(HourEntry(
-            date=on_date, employee_id=employee_id,
-            project_id=project.customer_id,
-            activity_type=ActivityType.BILLABLE,
-            hours=hours,
-            description=f"Support — {customer.name}",
-        ))
+        blocks.append([customer, hours, hardship < 1.0])
         total_hours += hours
 
-    internal_hours = round(FULL_WORKDAY_HOURS - total_hours, 2)
+    topup = [b for b in blocks if not b[2]]
+    while topup and round(target - total_hours, 2) >= TOP_UP_STEP_HOURS:
+        for block in list(topup):
+            if round(target - total_hours, 2) < TOP_UP_STEP_HOURS:
+                break
+            if block[1] + TOP_UP_STEP_HOURS > TOP_UP_MAX_HOURS_PER_CUSTOMER:
+                topup.remove(block)
+                continue
+            block[1] += TOP_UP_STEP_HOURS
+            total_hours += TOP_UP_STEP_HOURS
+
+    entries: list[HourEntry] = []
+    for customer, hours, _ in blocks:
+        entries.extend(_project_entries(customer, hours, on_date, employee_id))
+
+    internal_hours = round(available - total_hours, 2)
     if internal_hours > 0:
         entries.append(HourEntry(
             date=on_date, employee_id=employee_id,
@@ -310,41 +340,105 @@ def generate_daily_support_hours(
     return entries
 
 
-def generate_salg_daily_hours(employee_id: int, on_date: date, rng: random.Random) -> list[HourEntry]:
-    """Sales does NOT log a full 7.5h day — only when there's an actual
-    customer-facing activity (a meeting, a proposal, an onboarding
-    handoff), on ~SALG_ACTIVITY_PROBABILITY_PER_DAY of working days.
-    Logged as INTERNAL — order_generator.py (which drives revenue) has no
-    dependency on hour_entries at all, so this can't affect revenue."""
-    if rng.random() > SALG_ACTIVITY_PROBABILITY_PER_DAY:
+def _planned_absence(employee_id: int, on_date: date) -> bool:
+    """Long-term leave, vacation, flex or child-care day: every absence that does not depend on the day's random draw."""
+    return (active_leave_period(employee_id, on_date) is not None or is_vacation_day(employee_id, on_date)
+            or is_flex_leave_day(employee_id, on_date) or is_child_care_leave_day(employee_id, on_date))
+
+
+@lru_cache(maxsize=None)
+def _s04_schedule(project_number: str) -> dict[date, float]:
+    """Billable hours of a whole S04 project per day: its planned (= invoiced) hours spread evenly over the hour days of its window, in tenths
+    of an hour by cumulative rounding, so the days add up to the planned hours EXACTLY."""
+    project = next(p for p in S04_PROJECTS if p.number == project_number)
+    days = []
+    day = project.start_date
+    while day <= project.end_date:
+        # a day counts only if somebody can work on it: at Easter, in July and in early January the whole team is on holiday / flex /
+        # child-care days at once (the planned absences are pure functions of the employee and the day; a sick day is a coin flip, not counted)
+        billable = [numeric_id(e.number) for e in active_employees(day) if e.department_number in BILLABLE_DEPARTMENTS]
+        if is_hours_day(day) and any(not _planned_absence(emp_id, day) for emp_id in billable):
+            days.append(day)
+        day += timedelta(days=1)
+    units = round(project.planned_hours * 10)
+    schedule, previous = {}, 0
+    for k, day in enumerate(days, start=1):
+        cumulative = round(units * k / len(days))
+        schedule[day] = (cumulative - previous) / 10
+        previous = cumulative
+    return schedule
+
+
+def s04_day_hours(project: ProjectSeed, on_date: date) -> float:
+    """The billable hours of the S04 project on a day (0 outside its window and on non-hour days)."""
+    return _s04_schedule(project.number).get(on_date, 0.0)
+
+
+def _rotated(ids: list[int], offset: int) -> list[int]:
+    return [ids[(offset + i) % len(ids)] for i in range(len(ids))] if ids else []
+
+
+def _s04_entries(project: ProjectSeed, project_index: int, on_date: date, primary: list[int], secondary: list[int],
+                 last_resort: list[int]) -> list[HourEntry]:
+    """BILLABLE hours on an S04 project for the day, shared between as many consultants as S04_MAX_DAILY_BILLABLE needs: the Teknologi consultants
+    who are free (`primary`) first, then the other free consultants (`secondary`), then the developers of the running onboarding
+    (`last_resort`, their onboarding day gets shorter); the rotation starts at a different person each day. Each consultant also gets S04_PROJECT_NONBILLABLE_SHARE extra INTERNAL time on the project."""
+    total = s04_day_hours(project, on_date)
+    pool = [eid for group in (primary, secondary, last_resort) for eid in _rotated(group, on_date.toordinal() + project_index)]
+    if total <= 0 or not pool:
         return []
-    hours = round(rng.uniform(SALG_HOURS_MIN, SALG_HOURS_MAX) * 4) / 4  # rounded to 0.25h
+    n_workers = min(len(pool), max(1, math.ceil(total / S04_MAX_DAILY_BILLABLE)))
+    chosen = pool[:n_workers]
+    units = round(total * 10)
+    entries: list[HourEntry] = []
+    for i, employee_id in enumerate(chosen):
+        share = (units // n_workers + (1 if i < units % n_workers else 0)) / 10
+        if share <= 0:
+            continue
+        project_id = numeric_id(project.number)
+        entries.append(HourEntry(
+            date=on_date, employee_id=employee_id, project_id=project_id, activity_type=ActivityType.BILLABLE, hours=share,
+            description=f"Prosjektarbeid (S04) — {project.number}",
+        ))
+        extra = round(share * S04_PROJECT_NONBILLABLE_SHARE, 1)
+        if extra > 0:
+            entries.append(HourEntry(
+                date=on_date, employee_id=employee_id, project_id=project_id, activity_type=ActivityType.INTERNAL, hours=extra,
+                description=f"Prosjektstyring / overlevering (S04) — {project.number}",
+            ))
+    return entries
+
+
+def generate_salg_daily_hours(employee_id: int, on_date: date, rng: random.Random) -> list[HourEntry]:
+    """Sales works a full day, all of it INTERNAL (round 5b item #10, done with 5a). order_generator.py has no dependency on hour_entries,
+    so this can't affect revenue."""
+    # The two draws of the old irregular model are kept on purpose: the day's random stream is shared, so dropping them would
+    # move the hours of every consultant (and with them the project split of the labour postings).
+    if rng.random() <= 0.4:
+        rng.uniform(1.5, 4.0)
     return [HourEntry(
         date=on_date, employee_id=employee_id,
         activity_type=ActivityType.INTERNAL,
-        hours=hours,
+        hours=FULL_WORKDAY_HOURS,
         description="Salg — kundemøte / tilbud",
     )]
 
 
 def generate_okonomi_daily_hours(employee_id: int, on_date: date, rng: random.Random) -> list[HourEntry]:
-    """Finance logs a regular, near-full day every working day, with a
-    higher-hours spike in the last few working days of the month
-    (regnskapsavslutning — month-end close)."""
-    hours = rng.uniform(OKONOMI_HOURS_MIN, OKONOMI_HOURS_MAX)
-    if is_month_end_closing_period(on_date):
-        hours = min(hours * OKONOMI_MONTH_END_MULTIPLIER, OKONOMI_MONTH_END_CAP_HOURS)
+    """Finance works a full day, all of it INTERNAL, with longer days in the last few working days of the month (month-end close)."""
+    rng.random()  # the one draw of the old model, kept for the same reason as in generate_salg_daily_hours
+    hours = OKONOMI_MONTH_END_HOURS if is_month_end_closing_period(on_date) else FULL_WORKDAY_HOURS
     return [HourEntry(
         date=on_date, employee_id=employee_id,
         activity_type=ActivityType.INTERNAL,
-        hours=round(hours, 2),
+        hours=hours,
         description="Økonomi — driftsoppgaver",
     )]
 
 
 def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: list[int]) -> list[HourEntry]:
     """Generates hour entries for a specific working day, for every active
-    employee except E05 (NON_BILLABLE_OVERRIDES — excluded entirely).
+    employee (round 5a: E05 too; NON_BILLABLE_OVERRIDES is empty).
 
     Logic, in order, for each eligible employee:
     1. leave_events.active_leave_period — a precomputed long-term SICK,
@@ -376,7 +470,7 @@ def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: l
 
     Deterministic per year+month+day (a local random.Random)."""
     d = date(year, month, day)
-    if not is_working_day(d):
+    if not is_hours_day(d):  # round 5a: Mon-Fri and not a Norwegian public holiday
         return []
 
     entries: list[HourEntry] = []
@@ -385,6 +479,42 @@ def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: l
     eligible_ids = [eid for eid in active_employee_ids if eid not in NON_BILLABLE_OVERRIDES]
     if not eligible_ids:
         return []
+
+    billable_ids = [eid for eid in eligible_ids if is_billable_employee(eid)]
+    billable_employees = [employee_by_id(eid) for eid in billable_ids]
+    # Phase 7, Task 2c — active_customers() only knows the static churn_date;
+    # we additionally apply event_aware_is_customer_active, so a customer
+    # that went through BANKRUPTCY (client_events) disappears from the
+    # support portfolio starting next month, same as with order_generator.
+    customers = [c for c in active_customers(d) if event_aware_is_customer_active(c, d)]
+
+    leveranse_employees = [e for e in billable_employees if e.department_number == LEVERANSE_DEPARTMENT]
+    teknologi_employees = [e for e in billable_employees if e.department_number == TEKNOLOGI_DEPARTMENT]
+
+    active_onboarding = select_active_onboarding_clients(customers, d)
+    onboarding_employee_ids: set[int] = set()
+    if active_onboarding and teknologi_employees:
+        onboarding_client = active_onboarding[0]
+        n_devs = min(DEVELOPERS_PER_ONBOARDING[onboarding_client.segment], len(teknologi_employees))
+        assigned_devs = sorted(teknologi_employees, key=lambda e: e.number)[:n_devs]
+        onboarding_employee_ids = {int(e.number[1:]) for e in assigned_devs}
+
+    # Round 5a: the S04 projects (BILLABLE = the hours of the hourly invoices) are staffed FIRST and only from the planned absences, so that a
+    # random sick day can not make invoiced hours disappear (whoever is on the project that day does not draw a sick day).
+    s04_entries: list[HourEntry] = []
+    reserved: dict[int, float] = {}
+    planned_present = [eid for eid in billable_ids if not _planned_absence(eid, d)]
+    for index, s04_project in enumerate(S04_PROJECTS):
+        if not s04_project.start_date <= d <= s04_project.end_date:
+            continue
+        free = [eid for eid in planned_present if eid not in reserved] or planned_present
+        last_resort = sorted(eid for eid in free if eid in onboarding_employee_ids)
+        primary = sorted(eid for eid in free if eid not in onboarding_employee_ids
+                         and employee_by_id(eid).department_number == TEKNOLOGI_DEPARTMENT)
+        secondary = sorted(eid for eid in free if eid not in onboarding_employee_ids and eid not in primary)
+        for entry in _s04_entries(s04_project, index, d, primary, secondary, last_resort):
+            s04_entries.append(entry)
+            reserved[entry.employee_id] = round(reserved.get(entry.employee_id, 0.0) + entry.hours, 2)
 
     absent_ids: set[int] = set()
     for emp_id in eligible_ids:
@@ -429,7 +559,8 @@ def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: l
             absent_ids.add(emp_id)
             continue
 
-        if rng.random() < SICK_PROBABILITY:
+        sick = rng.random() < SICK_PROBABILITY  # always drawn, so the random stream does not depend on the staffing
+        if sick and emp_id not in reserved:
             entries.append(HourEntry(
                 date=d, employee_id=emp_id,
                 activity_type=ActivityType.SICK,
@@ -447,30 +578,11 @@ def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: l
         elif department == OKONOMI_DEPARTMENT:
             entries.extend(generate_okonomi_daily_hours(emp_id, d, rng))
 
-    billable_ids = [eid for eid in eligible_ids if is_billable_employee(eid)]
     if not billable_ids:
         return entries
 
-    billable_employees = [employee_by_id(eid) for eid in billable_ids]
-    # Phase 7, Task 2c — active_customers() only knows the static churn_date;
-    # we additionally apply event_aware_is_customer_active, so a customer
-    # that went through BANKRUPTCY (client_events) disappears from the
-    # support portfolio starting next month, same as with order_generator.
-    customers = [c for c in active_customers(d) if event_aware_is_customer_active(c, d)]
-
-    leveranse_employees = [e for e in billable_employees if e.department_number == LEVERANSE_DEPARTMENT]
-    teknologi_employees = [e for e in billable_employees if e.department_number == TEKNOLOGI_DEPARTMENT]
-
+    entries.extend(s04_entries)
     support_assignment = assign_customers_to_consultants(customers, leveranse_employees, year, month)
-
-    active_onboarding = select_active_onboarding_clients(customers, d)
-    onboarding_employee_ids: set[int] = set()
-    if active_onboarding and teknologi_employees:
-        onboarding_client = active_onboarding[0]
-        n_devs = min(DEVELOPERS_PER_ONBOARDING[onboarding_client.segment], len(teknologi_employees))
-        assigned_devs = sorted(teknologi_employees, key=lambda e: e.number)[:n_devs]
-        onboarding_employee_ids = {int(e.number[1:]) for e in assigned_devs}
-
     maintenance_customers = [c for c in customers if client_lifecycle_phase(c, d) == "MAINTENANCE"]
     maintenance_assignment = assign_customers_to_consultants(maintenance_customers, teknologi_employees, year, month)
 
@@ -481,18 +593,20 @@ def generate_daily_hours(year: int, month: int, day: int, active_employee_ids: l
         employee = employee_by_id(emp_id)
 
         if employee.department_number == LEVERANSE_DEPARTMENT:
-            entries.extend(generate_daily_support_hours(emp_id, support_assignment.get(emp_id, []), d, rng))
+            entries.extend(generate_daily_support_hours(emp_id, support_assignment.get(emp_id, []), d, rng, reserved.get(emp_id, 0.0)))
         elif emp_id in onboarding_employee_ids:
             onboarding_client = active_onboarding[0]
             project = project_for_customer(onboarding_client)
-            entries.append(HourEntry(
-                date=d, employee_id=emp_id,
-                project_id=project.customer_id,
-                activity_type=ActivityType.BILLABLE,
-                hours=FULL_WORKDAY_HOURS,
-                description=f"Prosjektarbeid (onboarding) — {project.number}",
-            ))
+            onboarding_hours = round(FULL_WORKDAY_HOURS - reserved.get(emp_id, 0.0), 2)
+            if onboarding_hours > 0:
+                entries.append(HourEntry(
+                    date=d, employee_id=emp_id,
+                    project_id=project.customer_id,
+                    activity_type=ActivityType.CONTRACT,
+                    hours=onboarding_hours,
+                    description=f"Prosjektarbeid (onboarding) — {project.number}",
+                ))
         else:
-            entries.extend(generate_daily_support_hours(emp_id, maintenance_assignment.get(emp_id, []), d, rng))
+            entries.extend(generate_daily_support_hours(emp_id, maintenance_assignment.get(emp_id, []), d, rng, reserved.get(emp_id, 0.0)))
 
     return entries

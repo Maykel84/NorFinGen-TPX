@@ -133,7 +133,7 @@ def main() -> None:
 
     logger.info("Inicjalizacja schematu (db/schema.sql) i danych referencyjnych...")
     ensure_schema()
-    seed_reference_data()
+    seed_reference_data(as_of=end_date)
 
     logger.info("Start backfillu (jeden potok, każdy dzień kalendarzowy): %s -> %s", args.start, end_date)
     run_backfill_pipeline(args.start, end_date)

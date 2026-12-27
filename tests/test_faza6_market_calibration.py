@@ -148,10 +148,10 @@ def test_leveranse_consultant_serves_multiple_clients_per_day():
         customer_by_number(n) for n in ("K01", "K02", "K03", "K05", "K07", "K08", "K11")
     ]
     entries = generate_daily_support_hours(2, customers, date(2026, 3, 10), random.Random(1))
-    billable = [e for e in entries if e.activity_type == ActivityType.BILLABLE]
+    billable = [e for e in entries if e.activity_type == ActivityType.CONTRACT]
     assert len(billable) >= 2
     total_billable_hours = sum(e.hours for e in billable)
-    assert 0 < total_billable_hours <= 7.0  # dąży do 5,5-7,0h, nie zawsze trafia dokładnie (zob. pseudokod Zadania 3)
+    assert 0 < total_billable_hours <= 7.2  # runda 5a: CONTRACT (praca abonamentowa), dzień dopełniany do 5,8-7,2 h
     total_hours = sum(e.hours for e in entries)
     assert abs(total_hours - 7.5) < 0.01
 

@@ -83,7 +83,10 @@ async def about_dataset() -> dict[str, Any]:
         """
     )
     return {
-        "company": "Fictitious Norwegian IT consultancy (synthetic data, no real persons or companies). Chart of accounts, VAT and payroll follow Norwegian practice.",
+        "company": ("Fictitious Norwegian IT consultancy (synthetic data). The company, its employees and its customers are fictitious; some supplier names are "
+                    "those of real companies, but every amount and transaction is invented. Chart of accounts, VAT and payroll follow Norwegian practice."),
+        "activity_types": ("BILLABLE = hours billed by the hour (S04 projects); CONTRACT = work inside a subscription (productive, not billed by the hour); "
+                           "INTERNAL = non-productive time; utilisation = (BILLABLE + CONTRACT) / (BILLABLE + CONTRACT + INTERNAL). Absence rows have 0 hours."),
         "currency": "NOK (all amounts)",
         "coverage": v.rows_to_dicts([row])[0],
         "refresh": "The database grows every day; the latest month is partial (see is_partial / includes_partial_month).",
@@ -322,12 +325,13 @@ async def hours_summary(from_date: str | None, to_date: str | None, group_by: st
     start, end = v.date(from_date, "from_date"), v.date(to_date, "to_date")
     v.date_span(start, end)
     key = v.choice(group_by, tuple(_HOURS_GROUPS), "group_by", "month")
-    activity = v.choice(activity_type, ("BILLABLE", "INTERNAL", "VACATION", "SICK", "CHILD_CARE_LEAVE", "FLEX_LEAVE", "PARENTAL_LEAVE", "WELFARE_LEAVE"), "activity_type")
+    activity = v.choice(activity_type, ("BILLABLE", "CONTRACT", "INTERNAL", "VACATION", "SICK", "CHILD_CARE_LEAVE", "FLEX_LEAVE", "PARENTAL_LEAVE", "WELFARE_LEAVE"), "activity_type")
     n = v.limit(limit)
     order = "1" if key == "month" else "hours DESC"
     rows = await db.fetch(
         f"""
         SELECT {_HOURS_GROUPS[key]} AS {key}, SUM(h.hours) AS hours, COALESCE(SUM(h.hours) FILTER (WHERE h.activity_type = 'BILLABLE'), 0) AS billable_hours,
+               COALESCE(SUM(h.hours) FILTER (WHERE h.activity_type = 'CONTRACT'), 0) AS contract_hours,
                COUNT(DISTINCT h.employee_id) AS employees
         FROM hour_entries h JOIN employees e ON e.id = h.employee_id LEFT JOIN projects pr ON pr.id = h.project_id
              LEFT JOIN departments d ON d.id = e.department_id
@@ -400,8 +404,9 @@ async def list_projects(search: str | None, customer_id: int | None, limit: int 
     n = v.limit(limit)
     rows = await db.fetch(
         """
-        SELECT pr.id, pr.number, pr.name, pr.status, pr.customer_id, c.name AS customer, pr.start_date, pr.end_date,
-               COALESCE(SUM(h.hours), 0) AS total_hours, COALESCE(SUM(h.hours) FILTER (WHERE h.activity_type = 'BILLABLE'), 0) AS billable_hours
+        SELECT pr.id, pr.number, pr.name, pr.project_type, pr.status, pr.customer_id, c.name AS customer, pr.start_date, pr.end_date,
+               COALESCE(SUM(h.hours), 0) AS total_hours, COALESCE(SUM(h.hours) FILTER (WHERE h.activity_type = 'BILLABLE'), 0) AS billable_hours,
+               COALESCE(SUM(h.hours) FILTER (WHERE h.activity_type = 'CONTRACT'), 0) AS contract_hours
         FROM projects pr JOIN customers c ON c.id = pr.customer_id LEFT JOIN hour_entries h ON h.project_id = pr.id
         WHERE ($1::text IS NULL OR pr.name ILIKE '%' || $1 || '%' OR pr.number = $1) AND ($2::int IS NULL OR pr.customer_id = $2)
         GROUP BY pr.id, c.name ORDER BY pr.start_date DESC, pr.id LIMIT $3

@@ -58,7 +58,9 @@ GOLDEN = {
     # salary / sales hashes above did not move: the payables are new, no existing amount changed.
     "cogs_payables": (546, "ea5d24546bf5945c"),  # step 4a (was 134ea2f9676c1dc9);  # was (182, a9624a0e7f05d59e) before the split;  # gross since phase 2; dates: accrual at month end, due = last working day of the NEXT month (round 2, point 1; was 827a4e89c6a70989 with due +30 days). Amounts hash above is unchanged.
     # Round 4, step 4a (new, frozen): the decisions about credit notes, payment schedules (lateness, instalments, interest) and bankruptcy claims.
-    "payroll_dimensions": (11848, "3a511ff938ec58ee"),  # round 4, step 6: 5000/5099/5400/5420 per department and project (the totals above did not move)
+    # Round 5a (2026-12-21) re-pinned on purpose: the hours changed (see hour_entries), so the split of 5000/5099/5400/5420 over PROJECTS changed
+    # (S04 projects, E05) and there are more lines. salary_vouchers, otp_vouchers and payroll_gross above did not move: no amount changed.
+    "payroll_dimensions": (13869, "185b2b5e34f4b069"),  # was (11848, 3a511ff938ec58ee) since round 4, step 6
     "fx_terms": (461, "cb44cbc4f8d67ea7"),  # round 4, step 5: Microsoft (USD) / Crayon (EUR) documents with their Norges Bank rate
     "credit_notes": (31, "1e7a66eeeda01956"),
     "payment_schedules": (1853, "9ffd6584ccc39ec5"),
@@ -70,7 +72,10 @@ GOLDEN = {
     "salary_vouchers": (279, "3e8a7228948c20e2"),
     # The real phase-1 accounts: 2930 net pay / 2600 tax / 2770 AGA / 2940 feriepenger.
     "salary_vouchers_phase1_accounts": (279, "dc614f7511d4773a"),
-    "hour_entries": (54513, "fb183225d5f67f3c"),
+    # Round 5a (2026-12-21) re-pinned on purpose (was (54513, fb183225d5f67f3c)): E05 logs hours; subscription work is CONTRACT, BILLABLE is only
+    # the S04 project hours; 15 % non-billable project time; no hours on Norwegian public holidays. Nothing that carries money moved.
+    # Same day, #10: Salg and Okonomi log full INTERNAL days (was (92347, 931facd07960779c)); payroll_dimensions did not move.
+    "hour_entries": (93776, "ec441501ef2778fe"),
     "revenue_net": 209_036_183,
     "payroll_gross": 85_780_527,
 }

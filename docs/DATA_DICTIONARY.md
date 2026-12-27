@@ -44,7 +44,7 @@ Business meaning: the company's staff. **The hire date is in `employments.start_
 
 **Phase 6 (REPLACES Phase 4) — the team was cut from 38 to 17 people (E18-E38 removed)**: calibration against real market data (Brønnøysundregistrene, 4 Norwegian IT companies — see `SESSION_HANDOFF.md`) showed that comparable IT drift/support firms (Garnes Data AS: 17 employees, ~48-59M NOK revenue, 5.4% margin) serve a large customer portfolio with a small team, because most of the servicing cost is a materials cost (COGS pass-through, see `accounts` 4291/4292), not a headcount cost. E17 (Vegard Lien, Leveranse, 2022-10-03) remains the only post-merger addition — further team growth (Phase 4: E18-E38, 22 hires through 2026-03) was removed entirely.
 
-**Round 4, step 3 (2026-11-25, decision D1) — the team grows again after 2023: E18-E22 (phase `scaling2`).** Headcount had been flat at 17 for four years while the portfolio doubled (16 → 46 customers) and labour fell from 50 % to 36 % of revenue. The five hires carry that revenue top-down from the margin target: E18 (IT Consultant, 2024-03-01), E19 (Developer, 2025-06-02), E20 (IT Specialist, 2026-03-02), E21 (Senior IT Consultant, 2026-06-01), E22 (Developer, 2026-09-01) — all in the billable departments Leveranse / Teknologi, each starting on the first working day of its month and costing a recruitment fee (20 % of the first annual salary, in the month before) in `generators/opex_extras.py`. 22 employees on the roster, 21 of them log hours (E05, the System Architect, is the documented exception). **Raises** are individual since the same round: each July every employee gets 1-5 % (`payroll.individual_raise_rate`, a local `random.Random` per employee and year, mean 3.0 %, so the payroll as a whole is the same as with the flat 3 % it replaced); `calc_brutto_with_raises(..., raise_rate=0.03)` still gives the flat result. Not modelled, on purpose: departures, notice periods and overtime.
+**Round 4, step 3 (2026-11-25, decision D1) — the team grows again after 2023: E18-E22 (phase `scaling2`).** Headcount had been flat at 17 for four years while the portfolio doubled (16 → 46 customers) and labour fell from 50 % to 36 % of revenue. The five hires carry that revenue top-down from the margin target: E18 (IT Consultant, 2024-03-01), E19 (Developer, 2025-06-02), E20 (IT Specialist, 2026-03-02), E21 (Senior IT Consultant, 2026-06-01), E22 (Developer, 2026-09-01) — all in the billable departments Leveranse / Teknologi, each starting on the first working day of its month and costing a recruitment fee (20 % of the first annual salary, in the month before) in `generators/opex_extras.py`. 22 employees on the roster, all of them log hours (since round 5a; E05 used to be excluded). **Raises** are individual since the same round: each July every employee gets 1-5 % (`payroll.individual_raise_rate`, a local `random.Random` per employee and year, mean 3.0 %, so the payroll as a whole is the same as with the flat 3 % it replaced); `calc_brutto_with_raises(..., raise_rate=0.03)` still gives the flat result. Not modelled, on purpose: departures, notice periods and overtime.
 
 **Phase 5 — all `start_date` values snapped to the first working day of the month** (`payroll.first_working_day_of_month()`) — eliminates the need to prorate "how many days in a partial month"; the first month of employment is always a full month of work. Several pairs of employees (E02/E03, E04/E05 in the founding cohort; a few pairs from Phase 4) now have an identical `start_date` as a result of this snapping — the staggering is now expressed by the start MONTH, not the day within the month. **Bugfix**: `generate_monthly_salary()`/`brutto_earned_in_year()` compared employee activity against the calendar day 1 (`date(year, month, 1)`), which wrongly excluded from pay an employee whose first working day fell on the 2nd/3rd of the month (because the 1st was a weekend) — fixed by comparing against `first_working_day_of_month()`.
 
@@ -367,14 +367,14 @@ Business meaning: the actual movement on the bank account, time-shifted relative
 |---|---|---|
 | id | SERIAL (PK) | |
 | date | DATE | A working day (Mon-Fri) |
-| employee_id | INTEGER (FK) | 16 of 17 employees log hours — all departments except E05 (see below) |
-| project_id | INTEGER (FK) | NULL for anything but BILLABLE |
-| activity_type | VARCHAR(20) | BILLABLE / INTERNAL / SICK / VACATION / PARENTAL_LEAVE / WELFARE_LEAVE / FLEX_LEAVE / CHILD_CARE_LEAVE |
-| hours | NUMERIC(4,1) | Leveranse/Teknologi: BILLABLE+INTERNAL sum = 7.5/day (or 0 for an absence type). Salg: 0-4h, irregular. Okonomi: ~6.5-9h/day. |
+| employee_id | INTEGER (FK) | every employee logs hours, inside the employment window |
+| project_id | INTEGER (FK) | the project for BILLABLE, CONTRACT and non-billable project time; NULL for other internal time and absences |
+| activity_type | VARCHAR(20) | BILLABLE / CONTRACT / INTERNAL / SICK / VACATION / PARENTAL_LEAVE / WELFARE_LEAVE / FLEX_LEAVE / CHILD_CARE_LEAVE |
+| hours | NUMERIC(4,1) | Leveranse/Teknologi: 7.5 on a worked day, 0 on an absence row. Salg: 7.5 (INTERNAL). Okonomi: 7.5, 9 at month end (INTERNAL) |
 
-Business meaning: employee time tracking, not just consultant timesheets. **Generates no accounting postings at all** — purely operational data (no effect on the P&L, independent of `salary_generator`). **Salary treatment differs by absence type**: SICK, PARENTAL_LEAVE, WELFARE_LEAVE, FLEX_LEAVE, and CHILD_CARE_LEAVE are all paid at full ordinary salary (the employer pays and reclaims sykepenger/foreldrepenger/omsorgspenger from NAV) — matching "any other day". **VACATION is the one exception**: it is *not* paid via ordinary monthly salary — it's covered by feriepenger (holiday pay), which this project already models independently as the June salary swap (`seed/payroll.py::calc_june_salary` — the entire normal June salary is replaced by accrued feriepenger). That mechanism has no dependency on which specific calendar days are marked `VACATION` in `hour_entries` — the two systems just happen to both be "about vacation" without being wired together, which is fine since `salary_generator` never reads `hour_entries` at all. Limitation: BILLABLE only for projects whose customer is already onboarded and hasn't churned yet — otherwise the whole day is logged as INTERNAL.
+Business meaning: employee time tracking, not just consultant timesheets. **Generates no accounting postings at all** — purely operational data (no effect on the P&L, independent of `salary_generator`). **Salary treatment differs by absence type**: SICK, PARENTAL_LEAVE, WELFARE_LEAVE, FLEX_LEAVE, and CHILD_CARE_LEAVE are all paid at full ordinary salary (the employer pays and reclaims sykepenger/foreldrepenger/omsorgspenger from NAV) — matching "any other day". **VACATION is the one exception**: it is *not* paid via ordinary monthly salary — it's covered by feriepenger (holiday pay), which this project already models independently as the June salary swap (`seed/payroll.py::calc_june_salary` — the entire normal June salary is replaced by accrued feriepenger). That mechanism has no dependency on which specific calendar days are marked `VACATION` in `hour_entries` — the two systems just happen to both be "about vacation" without being wired together, which is fine since `salary_generator` never reads `hour_entries` at all. CONTRACT hours go only to customers who are onboarded and have not churned or gone bankrupt.
 
-**All departments now log hours, one department excluded (`hours_generator.py`)**: Leveranse/Teknologi use the Phase 6 billable/ticketing model below. **Salg** (`generate_salg_daily_hours`) logs irregularly — only ~40% of working days, 1.5-4h, `INTERNAL` ("kundemøte / tilbud") — deliberately not full days, since sales work is episodic, not timesheet-driven; verified this can't affect revenue, since `order_generator.py` has zero dependency on `hour_entries`. **Okonomi** (`generate_okonomi_daily_hours`) logs a near-full day every working day (6.5-7.5h, `INTERNAL`), with a ~1.3x spike (capped at 9h) on the last 3 working days of each month (`is_month_end_closing_period` — regnskapsavslutning). **E05** (System Architect, nominally Teknologi) stays fully excluded from hour tracking, as before this feature — a pre-existing, deliberate exception (`NON_BILLABLE_OVERRIDES`), not extended to absence tracking either, to avoid touching an explicitly tested "never logs anything" invariant.
+**All departments log hours (`hours_generator.py`)**: Leveranse/Teknologi use the Phase 6 billable/ticketing model below. **Salg** and **Okonomi** work full days, all of it `INTERNAL`: 7.5 h a day, Okonomi 9 h on the last 3 working days of the month (month-end close). Revenue does not depend on `hour_entries`. **E05** (System Architect, Teknologi) logs hours like everyone else since round 5a.
 
 **Absence types, all four departments (`generators/leave_events.py` + `generators/vacation.py` + `generators/flex_leave.py`)**: checked in this order for every employee (except E05), each day — the first match wins and no department-specific hours are logged that day:
 1. **SICK (long)** / **PARENTAL_LEAVE** / **WELFARE_LEAVE** — long-absence periods, `leave_events.employee_leave_periods()`.
@@ -404,14 +404,32 @@ All of these are precomputed deterministically per `employee_id` (`employee_leav
 ### projects
 | Column | Type | Description |
 |---|---|---|
-| id | SERIAL (PK) | 1-50, `numeric_id("PRJ001")..("PRJ050")` (Phase 4: 1:1 with `customers`, not 8 manually maintained entries) |
-| number | VARCHAR(20) (UNIQUE) | "PRJ001"-"PRJ050" — the same number as the matching `customer_id` |
+| id | SERIAL (PK) | 1-59; subscription projects 1-50, `numeric_id("PRJ001")..("PRJ050")`, S04 projects 51-59 (Phase 4: 1:1 with `customers`, not 8 manually maintained entries) |
+| number | VARCHAR(20) (UNIQUE) | "PRJ001"-"PRJ050" — the same number as the matching `customer_id`; "PRJ051"-"PRJ059" S04 projects |
 | customer_id | INTEGER (FK) | → customers.id (1:1, exactly one project per customer) |
 | start_date | DATE | **Phase 4**: = `customers.onboarding_date` (fixed a previously misleading limitation — before Phase 4 it was always 2026-01-01/03-01, the date the catalog record was created, not the relationship start date) |
-| end_date | DATE | Always NULL |
-| status | VARCHAR(20) | Always "ACTIVE" |
+| end_date | DATE | subscription: the churn date (or end of the bankruptcy month) once passed, else NULL; S04: the last day of the project |
+| status | VARCHAR(20) | subscription: ACTIVE / CLOSED; S04: COMPLETED |
+| project_type | VARCHAR(20) | SUBSCRIPTION (PRJ001-PRJ050) / S04 (PRJ051-PRJ059) |
 
 Business meaning: a container for consultant hours per customer — used exclusively by `hour_entries.project_id`, has no direct relationship to invoicing (`orders`). **Phase 4**: expanded from 8 (only some customers, manually picked) to 50 (all of them, including SMB, which previously had no project at all) — needed for dynamic consultant assignment (`hours_generator.assign_customers_to_consultants`), replacing the static `EMPLOYEE_PROJECT_MAP` from before this phase.
+
+**Round 5a — activity types, S04 projects, holidays.**
+
+| activity_type | Meaning | Productive |
+|---|---|---|
+| BILLABLE | billed by the hour: S04 projects only; the sum per project equals the invoiced quantity | yes |
+| CONTRACT | work inside a subscription (support, maintenance, onboarding): productive, not billed by the hour | yes |
+| INTERNAL | non-productive time, with or without a project | no |
+| SICK, VACATION, PARENTAL_LEAVE, WELFARE_LEAVE, FLEX_LEAVE, CHILD_CARE_LEAVE | absence, always 0 hours | not counted |
+
+**Utilisation** = (BILLABLE + CONTRACT) / (BILLABLE + CONTRACT + INTERNAL), Leveranse + Teknologi. Do not compute it from BILLABLE alone. It is about 71 % in 2025-2026 and 58-62 % in 2020-2022 (small portfolio), which `tools/verify.py` reports as a warning (L3-01). About 15 % extra non-billable time is logged on a project next to each block of project work.
+
+No hours on weekends or Norwegian public holidays (`seed/workdays.is_hours_day`); invoice, payment and payroll dates do not use the holiday calendar. The nine S04 projects are listed in `seed/roster.py` from the large hourly invoices up to 2026-11; a later large S04 invoice needs a new entry (check L2-12 fails until then).
+
+**Payroll reconciliation and June.** Feriepenger is paid in June **instead of** the salary (a deliberate assumption): a June payslip has wage type 260 only, no wage type 100 and no tax deduction line (net = gross, tax 0 — a simplification). Per year: wage type 100 on payslips = account 5000; wage type 260 = debits on account 2940. Account 5099 is the accrual of the holiday pay and is not part of either identity.
+
+**Revenue by service.** Account 3000 is not split. The view `v_revenue_by_service (month, service_code, revenue)` takes invoice lines by service (S01-S04) minus credit notes; its monthly total equals account 3000.
 
 ### generation_state
 | Column | Type | Description |

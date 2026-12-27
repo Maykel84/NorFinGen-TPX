@@ -50,7 +50,6 @@ from norfingen.seed.roster import (
     EMPLOYEES,
     NORWEGIAN_POSTAL_CODES,
     PRODUCTS,
-    PROJECTS,
     SERVICES,
     SUPPLIER_ADDRESSES,
     ALL_SUPPLIERS,
@@ -235,7 +234,7 @@ def _prune_orphaned_employees(cur) -> list[int]:
     return orphaned
 
 
-def seed_reference_data() -> None:
+def seed_reference_data(as_of: Optional[date] = None) -> None:
     """Populates the Layer 1 reference tables from norfingen.seed.roster +
     the static chart of accounts/MVA codes. Idempotent (ON CONFLICT DO
     NOTHING) — safe to call on every run_backfill.py / run_daily() start."""
@@ -295,7 +294,9 @@ def seed_reference_data() -> None:
             cur.execute(
                 "INSERT INTO employments (employee_id, start_date, employment_type, remuneration_type, "
                 "weekly_working_hours, percentage, payroll_tax_zone) VALUES (%s, %s, %s, %s, %s, %s, %s) "
-                "ON CONFLICT (employee_id) DO NOTHING",
+                # round 5a: DO UPDATE of start_date. DO NOTHING left the founders at the old single founding date 2019-01-02 (and E17 at
+                # 2022-10-15) after the roster spread them over 2019-01..04 - hours and payslips followed the roster, employments did not.
+                "ON CONFLICT (employee_id) DO UPDATE SET start_date = EXCLUDED.start_date",
                 (emp_id, employee.start_date, "ORDINARY", "FIXED_SALARY", 37.5, 100.0, "ZONE_1"),
             )
 
@@ -340,7 +341,7 @@ def seed_reference_data() -> None:
             )
 
     conn.commit()
-    seed_projects()
+    seed_projects(as_of)
     seed_currencies()
 
 
@@ -357,23 +358,36 @@ def seed_currencies() -> None:
     conn.commit()
 
 
-def seed_projects() -> None:
-    """Populates the projects table from norfingen.seed.roster.PROJECTS.
-    Idempotent. ON CONFLICT DO UPDATE (not DO NOTHING), like seed_services: the
-    roster's project list changed in phase 4 (8 projects -> 1:1 with 50 customers)
-    and DO NOTHING left nine old rows in production with another customer and a
-    2026 start date, which round 4 step 6 (project on revenue and labour) exposed
-    (gl_checks T38). The roster is the source of truth. Factored out as a
-    separate, public function (not just an inner loop in seed_reference_data())
-    in case projects alone need to be reseeded without running the whole seed."""
+def seed_projects(as_of: Optional[date] = None) -> None:
+    """Populates the projects table from norfingen.seed.roster.ALL_PROJECTS (50 subscription projects + the S04 projects).
+    Idempotent. ON CONFLICT DO UPDATE (not DO NOTHING), like seed_services: the roster is the source of truth (phase 4 changed the project list,
+    and DO NOTHING left old rows in production, gl_checks T38).
+
+    Round 5a: status and end_date. A subscription project is ACTIVE without an end date while its customer is served; from the customer's last
+    day (churn_date, or the end of the month of a BANKRUPTCY event, client_events.customer_end_date) it is CLOSED with that end_date. A future
+    departure does not close anything yet: `as_of` - the last day being generated; by default the newest ledger date - decides. S04 projects carry their own window and status (COMPLETED)."""
+    from norfingen.generators.client_events import customer_end_date
+    from norfingen.seed.roster import ALL_PROJECTS, customer_by_number
+
     conn = get_connection()
     with conn.cursor() as cur:
-        for project in PROJECTS:
+        if as_of is None:
+            cur.execute("SELECT MAX(date) FROM vouchers")
+            row = cur.fetchone()
+            as_of = row[0] if row and isinstance(row[0], date) else date.min
+        for project in ALL_PROJECTS:
+            end_date, status = project.end_date, project.status
+            if project.project_type == "SUBSCRIPTION":
+                customer_end = customer_end_date(customer_by_number(f"K{project.customer_id:02d}"))
+                if customer_end is not None and customer_end <= as_of:
+                    end_date, status = customer_end, "CLOSED"
             cur.execute(
-                "INSERT INTO projects (id, number, name, customer_id, start_date) "
-                "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (number) DO UPDATE SET "
-                "name = EXCLUDED.name, customer_id = EXCLUDED.customer_id, start_date = EXCLUDED.start_date",
-                (numeric_id(project.number), project.number, project.name, project.customer_id, project.start_date),
+                "INSERT INTO projects (id, number, name, customer_id, start_date, end_date, status, project_type) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (number) DO UPDATE SET "
+                "name = EXCLUDED.name, customer_id = EXCLUDED.customer_id, start_date = EXCLUDED.start_date, "
+                "end_date = EXCLUDED.end_date, status = EXCLUDED.status, project_type = EXCLUDED.project_type",
+                (numeric_id(project.number), project.number, project.name, project.customer_id, project.start_date,
+                 end_date, status, project.project_type),
             )
     conn.commit()
 

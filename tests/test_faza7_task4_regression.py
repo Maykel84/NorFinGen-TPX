@@ -56,7 +56,7 @@ def _count_billable_tickets(year: int, month: int) -> int:
     while day.month == month:
         if is_working_day(day):
             entries = generate_daily_hours(day.year, day.month, day.day, ALL_EMPLOYEE_IDS)
-            count += sum(1 for e in entries if e.activity_type == ActivityType.BILLABLE)
+            count += sum(1 for e in entries if e.activity_type == ActivityType.CONTRACT)
         day += timedelta(days=1)
     return count
 

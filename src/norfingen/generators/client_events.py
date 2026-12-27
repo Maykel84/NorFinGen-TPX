@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
+from datetime import date
 from functools import lru_cache
 from typing import Optional
 
@@ -271,6 +272,28 @@ def event_aware_is_customer_active(customer: CustomerSeed, on_date) -> bool:
     if state.churned and state.churn_year_month != (on_date.year, on_date.month):
         return False
     return True
+
+
+def customer_end_date(customer: CustomerSeed) -> Optional[date]:
+    """Round 5a: the last day a customer is served, or None while it is still a customer. The static churn_date, or the last day of the month in
+    which a BANKRUPTCY event fires (the customer is inactive from the next month, see event_aware_is_customer_active) - whichever comes first.
+    A pure function of the seed, so it also knows FUTURE departures: the caller decides whether the date has passed."""
+    import calendar
+
+    candidates = [customer.churn_date] if customer.churn_date else []
+    if customer.order_pattern in ("A", "B", "C"):
+        year, month = customer.onboarding_date.year, customer.onboarding_date.month
+        while year <= _EVENT_HORIZON_YEAR:
+            state = customer_event_state_asof(customer.number, year, month)
+            if state.churned and state.churn_year_month is not None:
+                churn_year, churn_month = state.churn_year_month
+                candidates.append(date(churn_year, churn_month, calendar.monthrange(churn_year, churn_month)[1]))
+                break
+            year, month = _add_months(year, month, 1)
+    return min(candidates) if candidates else None
+
+
+_EVENT_HORIZON_YEAR = 2040
 
 
 def hardship_ticket_multiplier_for(customer_number: str, on_date) -> float:

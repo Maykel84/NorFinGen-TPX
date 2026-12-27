@@ -35,7 +35,7 @@ def _monthly_ticket_count(year: int, month: int) -> int:
             entries = generate_daily_hours(day.year, day.month, day.day, list(range(1, 18)))
             count += sum(
                 1 for e in entries
-                if e.activity_type == ActivityType.BILLABLE and e.description and e.description.startswith("Support")
+                if e.activity_type == ActivityType.CONTRACT and e.description and e.description.startswith("Support")
             )
         day += timedelta(days=1)
     return count

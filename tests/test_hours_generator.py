@@ -27,11 +27,9 @@ def test_generate_daily_hours_empty_on_weekend():
     assert generate_daily_hours(2024, 1, 6, ALL_EMPLOYEE_IDS) == []
 
 
-def test_generate_daily_hours_excludes_only_e05():
-    """Po rozszerzeniu na wszystkie działy (Salg/Okonomi) jedynym stale
-    wykluczonym pracownikiem jest E05 (jawny wyjątek, NON_BILLABLE_OVERRIDES).
-    Salg loguje nieregularnie (~40% dni), więc sprawdzamy obecność w skali
-    miesiąca, nie jednego dnia."""
+def test_generate_daily_hours_covers_every_active_employee():
+    """Runda 5a: nikt nie jest wykluczony z godzin (wcześniej E05 był wyjątkiem). Salg loguje nieregularnie (~40% dni), więc
+    sprawdzamy obecność w skali miesiąca, nie jednego dnia."""
     seen: set[int] = set()
     d = date(2024, 1, 1)
     while d < date(2024, 2, 1):
@@ -39,8 +37,7 @@ def test_generate_daily_hours_excludes_only_e05():
         seen.update(e.employee_id for e in entries)
         d += timedelta(days=1)
 
-    assert 5 not in seen  # jawny wyjątek, nigdy nie loguje
-    assert seen == set(ALL_EMPLOYEE_IDS) - {5}  # E01/E06/E11/E16 (Salg/Okonomi) też logują
+    assert seen == set(ALL_EMPLOYEE_IDS)
 
 
 def test_is_billable_employee_department_rule():
@@ -48,7 +45,7 @@ def test_is_billable_employee_department_rule():
     assert is_billable_employee(8) is True  # Teknologi
     assert is_billable_employee(1) is False  # Salg
     assert is_billable_employee(6) is False  # Økonomi
-    assert is_billable_employee(5) is False  # jawny wyjątek mimo Teknologi
+    assert is_billable_employee(5) is True  # runda 5a: E05 jak każdy w Teknologi
 
 
 def test_new_hires_are_billable_by_default():
@@ -186,30 +183,12 @@ def test_employee_on_vacation_logs_a_single_zero_hour_entry():
     assert entries[0].project_id is None
 
 
-def test_salg_hours_irregular():
-    """Dział Salg (E01) NIE loguje godzin każdego dnia roboczego — w skali
-    miesiąca powinny być zarówno dni z wpisem, jak i bez."""
-    logged_days = 0
-    total_days = 0
-    d = date(2024, 1, 1)
-    while d < date(2024, 4, 1):
-        if is_working_day(d):
-            total_days += 1
-            entries = generate_salg_daily_hours(1, d, random.Random(f"test-{d.isoformat()}"))
-            if entries:
-                logged_days += 1
-        d += timedelta(days=1)
-    assert 0 < logged_days < total_days
-
-
-def test_salg_hours_are_internal_and_within_declared_range():
+def test_salg_logs_a_full_internal_day():
+    """#10: Salg ma pełny wymiar godzin, w całości INTERNAL."""
     rng = random.Random("salg-range-test")
-    for _ in range(200):
-        entries = generate_salg_daily_hours(1, date(2024, 3, 4), rng)
-        for e in entries:
-            assert e.activity_type == ActivityType.INTERNAL
-            assert 1.5 <= e.hours <= 4.0
-            assert e.project_id is None
+    for _ in range(50):
+        (entry,) = generate_salg_daily_hours(1, date(2024, 3, 4), rng)
+        assert (entry.activity_type, entry.hours, entry.project_id) == (ActivityType.INTERNAL, 7.5, None)
 
 
 def test_okonomi_month_end_spike():
@@ -237,6 +216,6 @@ def test_fellesferie_reduces_july_billable_ticket_hours():
     def billable_total(month: int) -> float:
         rng = random.Random("fellesferie-test-fixed-seed")
         entries = generate_daily_support_hours(1, assigned, date(2024, month, 10), rng)
-        return sum(e.hours for e in entries if e.activity_type == ActivityType.BILLABLE)
+        return sum(e.hours for e in entries if e.activity_type == ActivityType.CONTRACT)
 
     assert billable_total(7) < billable_total(6)
