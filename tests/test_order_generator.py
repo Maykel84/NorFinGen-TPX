@@ -25,12 +25,10 @@ def test_pattern_a_b_c_generated_every_month():
         assert len(order.orderLines) >= 1
 
 
-def test_monthly_orders_use_customer_invoice_day():
+def test_subscriptions_are_invoiced_on_the_first_working_day():
+    """Round 5b (#7): 1 January is a public holiday, so January 2024 is invoiced on the 2nd - every subscription on the same day."""
     orders = generate_monthly_orders(2024, 1)
-    k02 = next(o for o in orders if o.customer.id == 2)  # invoice_day=7
-    k07 = next(o for o in orders if o.customer.id == 7)  # invoice_day=15
-    assert k02.orderDate.day == 7
-    assert k07.orderDate.day == 15
+    assert {o.orderDate for o in orders if o.customer.id in (2, 7)} == {date(2024, 1, 2)}
 
 
 def test_monthly_orders_use_customer_payment_terms():
@@ -43,20 +41,20 @@ def test_monthly_orders_use_customer_payment_terms():
     assert k03.invoicesDueIn == 45
 
 
-def test_orders_dated_only_on_invoice_day():
-    k02 = customer_by_number("K02")  # invoice_day=7
-    orders_on_day = orders_dated(date(2024, 1, k02.invoice_day))
-    assert any(o.customer.id == 2 for o in orders_on_day)
-
-    orders_other_day = orders_dated(date(2024, 1, k02.invoice_day + 1))
-    assert not any(o.customer.id == 2 for o in orders_other_day)
+def test_orders_dated_only_on_the_invoicing_day():
+    assert any(o.customer.id == 2 for o in orders_dated(date(2024, 1, 2)))
+    assert not any(o.customer.id == 2 for o in orders_dated(date(2024, 1, 3)))
 
 
-def test_orders_dated_includes_weekend_invoice_days():
-    # Faza 0.5a/b: faktura zachowuje swoją datę, także weekendową. K01 ma invoice_day=3;
-    # 2026-10-03 to sobota — to jedna z 13 faktur, które ginęły w ścieżce dziennej.
-    assert date(2026, 10, 3).weekday() == 5
-    assert any(o.customer.id == 1 for o in orders_dated(date(2026, 10, 3)))
+def test_no_invoice_is_dated_on_a_weekend_or_holiday():
+    from norfingen.seed.workdays import is_hours_day
+
+    from norfingen.seed.roster import CUSTOMERS
+
+    static_churn = {c.churn_date for c in CUSTOMERS if c.churn_date}  # a customer leaving on a weekend 1st is invoiced on the churn date
+    for year in (2024, 2026):
+        for month in range(1, 13):
+            assert all(is_hours_day(o.orderDate) or o.orderDate in static_churn for o in generate_monthly_orders(year, month))
 
 
 def test_orders_dated_returns_the_monthly_generators_orders_only():
@@ -71,7 +69,7 @@ def test_orders_dated_returns_the_monthly_generators_orders_only():
 
 
 def test_price_multiplier_within_expected_range():
-    assert len(CUSTOMER_PRICE_MULTIPLIER) == 50  # Faza 4: 12 + 38 nowych (K13-K50)
+    assert len(CUSTOMER_PRICE_MULTIPLIER) == 56  # 50 + 6 replacements (round 5b)
     for multiplier in CUSTOMER_PRICE_MULTIPLIER.values():
         assert 0.92 <= multiplier <= 1.08
 
@@ -101,18 +99,18 @@ def test_same_segment_customers_pay_different_amounts():
 
 def test_price_reflects_customer_multiplier():
     from norfingen.generators.order_generator import apply_annual_inflation
-    from norfingen.seed.roster import service_by_code
+    from norfingen.generators.revenue_variability import usage_factor
+    from norfingen.seed.roster import reference_quantity, service_by_code
 
     orders = generate_monthly_orders(2024, 1)
     order_k01 = next(o for o in orders if o.customer.id == 1)  # Enterprise -> S01 = product P01 (id=1)
     line = next(l for l in order_k01.orderLines if l.product.id == 1)
 
-    s01 = service_by_code("S01")
-    expected_base_price = apply_annual_inflation(s01.base_price_enterprise, 2024)
-    from norfingen.generators.revenue_variability import usage_factor
-    # round 4, step 3: the price of a subscription line also carries the month's usage / seasonality factor of its service (S01)
-    expected_price = round(expected_base_price * CUSTOMER_PRICE_MULTIPLIER["K01"] * usage_factor("S01", 2024, 1), 2)
-    assert line.unitPriceExcludingVatCurrency == expected_price
+    monthly = apply_annual_inflation(service_by_code("S01").base_price_enterprise, 2024) * CUSTOMER_PRICE_MULTIPLIER["K01"]
+    quantity = reference_quantity(customer_by_number("K01"), "S01", 2024)
+    # round 5b (#6): quantity x unit price - the unit price carries the list price and the multiplier, the quantity the month's usage
+    assert line.unitPriceExcludingVatCurrency == round(monthly / quantity, 2)
+    assert line.count == round(quantity * usage_factor("S01", 2024, 1))
 
 
 def test_customer_price_variance():
@@ -321,7 +319,8 @@ def test_static_churn_dates_match_known_roster():
     # wieloletni efekt (zob. SESSION_HANDOFF.md).
     from norfingen.seed.roster import CUSTOMERS
     churned = {c.number: c.segment for c in CUSTOMERS if c.churn_date is not None}
-    assert churned == {"K09": "SMB", "K15": "SMB", "K03": "Enterprise"}
+    assert churned == {"K09": "SMB", "K15": "SMB", "K03": "Enterprise", "K02": "Mid-market", "K05": "Mid-market", "K07": "Mid-market",
+                       "K04": "SMB", "K46": "SMB", "K25": "SMB"}
 
 
 def test_no_orders_before_any_customer_onboarding():
@@ -355,11 +354,10 @@ def test_customer_not_onboarded_yet_generates_no_order():
 
 
 def test_orders_dated_respects_onboarding_date():
-    k04 = customer_by_number("K04")  # invoice_day=10, onboarding 2020-08-01
-    orders_before = orders_dated(date(2020, 7, k04.invoice_day))
-    orders_after = orders_dated(date(2020, 8, k04.invoice_day))
-    assert not any(o.customer.id == 4 for o in orders_before)
-    assert any(o.customer.id == 4 for o in orders_after)
+    k04 = customer_by_number("K04")  # onboarding 2020-08-01 (a Saturday): first invoice Monday the 3rd
+    assert k04.onboarding_date == date(2020, 8, 1)
+    assert not any(o.customer.id == 4 for day in range(1, 32) for o in orders_dated(date(2020, 7, day)))
+    assert any(o.customer.id == 4 for o in orders_dated(date(2020, 8, 3)))
 
 
 def test_consulting_customer_no_orders_before_onboarding():

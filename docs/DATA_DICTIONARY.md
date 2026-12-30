@@ -664,3 +664,25 @@ The rate-limit counter for `GET /api/v1/export/{format}` (1 export/5 min/IP) —
 10. **Retry/reconnect exists for the backfill** (`run_backfill_daily()`, `terminate_stale_sessions()`) **but the process itself does not survive an actual computer shutdown/sleep, nor a hung (not fail-fast) network connection** — in that case the process hangs with no error logged (observed in Phase 6: `ps` showed the process alive, but with no CPU-time growth and no new database rows for >30 min) and has to be killed manually, then the backfill resumed from the last processed day (`SELECT MAX(date) FROM hour_entries`) — check whether a process is alive by **actual progress in the database**, not just whether the process still exists.
 11. **Phase 6 — the GitHub Actions `daily.yml` (cron 3x/day on `main`) writes to the SAME production Supabase database** — during this phase's backfill, the cron fired using old (pre-Phase-6, 38-person) code and inserted tainted `hour_entries`/`bank_transactions` for the current day AFTER `TRUNCATE`, before the problem was noticed. The workflow was manually disabled in the GitHub UI for the duration of the backfill — **it must not be re-enabled until AFTER the Phase 6 commit is pushed to `main`**, otherwise it will fire with the old code again. Every future data reset must first pause this workflow.
 12. **`TRUNCATE` deliberately skips reference tables** (`employees`/`employments`, `customers`, `suppliers` — the same pattern as Phase 6) **— a FIXED discovery**: `seed_reference_data()` with `ON CONFLICT DO NOTHING` adds new employees as `roster.EMPLOYEES` grows, but never removed old ones as it shrinks. Result: 21 orphaned records (E18-E38) survived in `employees`/`employments` from Phase 4, even though Phase 6 correctly reduced headcount to 17 in ALL transactional tables (`hour_entries`/`payslips` — verified, always clean). Only detected via a mismatch with the published BI report (headcount 38 instead of 17). Fixed with a targeted `DELETE` + `_prune_orphaned_employees()` in `repository.py` (called at the start of every `seed_reference_data()` — automatically removes orphaned records, safe by construction thanks to the lack of `ON DELETE CASCADE` on the `employee_id` FK, so real transactional data can never be silently deleted). **General takeaway**: any future change to the size of `roster.EMPLOYEES`/`CUSTOMERS`/`SUPPLIERS` carries the same risk unless an analogous pruning function also exists for those tables (today it only exists for `employees`).
+
+
+## Round 5b (2026-12-27)
+
+**Unit pricing (#6).** A subscription invoice line (S01-S03) is `count` x `unit_price_excluding_vat_currency`: the number of users (S01, S02,
+`PER_USER_MONTH`) or devices (S03, `PER_DEVICE_MONTH`, 1.4 per user) times the price per unit. The unit price is fixed for a customer and a year;
+the quantity carries the customer's growth (2 % a year) and the monthly usage variation. S04 stays `PER_HOUR`. New columns: `customers.users_count`
+(usual number of users as of the newest generated day), `services.unit` and `services.unit_price_enterprise / _mid / _smb` (catalog price per unit,
+base year 2019, `base_price_*` divided by a typical quantity). A customer's own unit price differs from the catalog one (size, price multiplier,
+inflation, price cohort). `base_price_*` is unchanged.
+
+**Invoicing days (#7).** Subscriptions: the first working day of the month (of the relationship, in the first month), never after the churn date.
+S04 hourly work and the consulting customer: the last working day. Two S04 invoices of one customer in one month: the smaller one goes out a
+working day earlier. Holidays are skipped. Payment terms are unchanged (14 / 30 / 45 days). Which month a customer is invoiced in, and the random
+fate of the invoice (bad debt, lateness, credit note, estate dividend), are still decided by the old invoice day (`generators/invoice_dates.py`).
+
+**Churn (D4).** Six more departures (K02, K04, K05, K07, K25, K46), each replaced the next day by a new fictitious customer of the same segment
+on the same price terms (K101-K106), so revenue and margin do not move. `customers.churn_reason` is filled once the departure has happened.
+
+**Deposit interest (#12).** Account 8040 "Renteinntekt bankinnskudd" (`FINANCIAL_INCOME`): on the last working day of the month, on the bank
+balance at the start of the month, at the Norges Bank key policy rate minus 0.5 pp (never below zero). Below EBIT, taxed at 22 %. Account 8050
+remains the default interest paid by late customers.

@@ -22,6 +22,7 @@ import random
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.invoice_dates import draw_date
 from norfingen.generators.sales_voucher import (
     ACCOUNT_OUTPUT_VAT,
     ACCOUNT_RECEIVABLES,
@@ -57,7 +58,7 @@ def estate_recovery_share(order: Order) -> float:
     if order.status != OrderStatus.WRITTEN_OFF or order.invoiceDate is None:
         return 0.0
     customer = customer_by_id(order.customer.id)
-    rng = random.Random(f"estate-claim-{customer.number}-{order.invoiceDate.isoformat()}")
+    rng = random.Random(f"estate-claim-{customer.number}-{draw_date(customer.number, order.invoiceDate).isoformat()}")
     if rng.random() >= ESTATE_CLAIM_PROBABILITY:
         return 0.0
     return round(rng.uniform(ESTATE_RECOVERY_MIN, ESTATE_RECOVERY_MAX), 2)
@@ -77,7 +78,7 @@ def estate_dividend_date(order: Order) -> Optional[date]:
     if estate_recovery_share(order) == 0.0:
         return None
     customer = customer_by_id(order.customer.id)
-    rng = random.Random(f"estate-dividend-{customer.number}-{order.invoiceDate.isoformat()}")
+    rng = random.Random(f"estate-dividend-{customer.number}-{draw_date(customer.number, order.invoiceDate).isoformat()}")
     wo = write_off_date(order.invoiceDate, order.invoicesDueIn)
     return next_working_day(wo + timedelta(days=rng.randint(ESTATE_DIVIDEND_MIN_DAYS, ESTATE_DIVIDEND_MAX_DAYS)))
 

@@ -312,6 +312,9 @@ class FakeStore:
         return sorted((v.date, round(p.amount, 2)) for v in self.vouchers.values() if v.date <= up_to
                       for p in v.postings if p.account.number == 1200 and p.amount > 0)
 
+    def get_account_balance(self, account_number, up_to):
+        return round(sum(p.amount for v in self.vouchers.values() if v.date <= up_to for p in v.postings if p.account.number == account_number), 2)
+
     def get_credit_total(self, account_number, start, end):
         return round(sum(-p.amount for v in self.vouchers.values() if start <= v.date <= end
                          for p in v.postings if p.account.number == account_number and p.amount < 0), 2)
@@ -339,7 +342,7 @@ class FakeStore:
             get_unpaid_vat_settlements=self.get_unpaid_vat_settlements,
             save_orders=self.save_orders, save_all=self.save_all, save_bank_transactions=self.save_bank_transactions,
             save_hour_entries=MagicMock(), save_salary=self.save_salary,
-            get_asset_additions=self.get_asset_additions, get_credit_total=self.get_credit_total,
+            get_asset_additions=self.get_asset_additions, get_credit_total=self.get_credit_total, get_account_balance=self.get_account_balance,
             get_results_before_tax_by_year=self.get_results_before_tax_by_year,
             save_credit_note=self.save_credit_note, get_estate_claim_orders=self.get_estate_claim_orders,
             get_open_foreign_items=self.get_open_foreign_items, get_voucher_by_description=self.get_voucher_by_description,
@@ -423,11 +426,11 @@ def test_pipeline_produces_exactly_the_monthly_generators_output_for_the_window(
     assert len(cost_vouchers) >= 2 * 4  # canteen, representation, transport, S01 + S02 COGS, 3 first-of-months
 
 
-def test_weekend_invoices_are_created_with_their_weekend_date(weekdays_only_store):
-    weekend_orders = [o for (_, d), o in weekdays_only_store.orders.items()
-                      if d >= WINDOW_START and not is_working_day(d)]
-    assert weekend_orders, "no customer has invoice_day on a weekend in this window - pick another window"
-    assert all(o.invoiceDate == o.orderDate for o in weekend_orders)
+def test_invoices_are_dated_on_working_days(weekdays_only_store):
+    """Round 5b (#7): subscriptions go out on the first working day, hourly work on the last one; a weekdays-only cron still creates them all."""
+    orders = [o for (_, d), o in weekdays_only_store.orders.items() if d >= WINDOW_START]
+    assert orders
+    assert all(is_working_day(o.orderDate) and o.invoiceDate == o.orderDate for o in orders)
 
 
 def test_every_payment_is_booked_on_a_working_day(weekdays_only_store):

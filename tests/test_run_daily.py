@@ -34,6 +34,7 @@ def _patch_repository(**overrides):
         save_hour_entries=MagicMock(),
         save_salary=MagicMock(),
         get_asset_additions=MagicMock(return_value=[]),
+        get_account_balance=MagicMock(return_value=0.0),
         get_credit_total=MagicMock(return_value=0.0),
         get_results_before_tax_by_year=MagicMock(return_value={}),
         get_estate_claim_orders=MagicMock(return_value=[]),  # round 4, step 4a
@@ -46,10 +47,10 @@ def _patch_repository(**overrides):
 
 
 def test_run_daily_generates_orders_on_invoice_day():
-    # K01 invoice_day=3
+    # round 5b: subscriptions are invoiced on the first working day of the month (1 January is a holiday)
     mocks = _patch_repository()
     with patch.multiple(run_daily_module, **mocks):
-        stats = run_daily_module.run_daily(date(2024, 1, 3))
+        stats = run_daily_module.run_daily(date(2024, 1, 2))
 
     assert stats["orders"] >= 1
     mocks["save_orders"].assert_called_once()
@@ -153,29 +154,29 @@ def test_run_daily_books_founding_capital_once_on_its_date():
 
 
 def test_run_daily_creates_customer_event_orders_that_the_old_daily_path_never_made():
-    # 2026-10-25 (Sunday): extra-consulting orders for K02/K07/K16/K32 existed only in the monthly path.
+    # 2026-10-30 (last working day): extra-consulting orders for K16/K32 existed only in the monthly path.
     mocks = _patch_repository()
     with patch.multiple(run_daily_module, **mocks):
-        stats = run_daily_module.run_daily(date(2026, 10, 25))
+        stats = run_daily_module.run_daily(date(2026, 10, 30))
 
     saved_orders = mocks["save_orders"].call_args.args[0]
-    assert {o.customer.id for o in saved_orders} >= {2, 7, 16, 32}
+    assert {o.customer.id for o in saved_orders} >= {16, 32}
     assert stats["orders"] == len(saved_orders)
 
 
 # --- phase 3: every invoice is booked in the ledger the day it is issued -----------------------------
 
 def test_run_daily_books_a_sales_voucher_for_every_order_of_the_day():
-    # 2026-10-03 is a Saturday: K01 and K20 are invoiced that day (weekend invoice_day).
+    # 2026-10-01: the subscriptions of the month.
     mocks = _patch_repository()
     with patch.multiple(run_daily_module, **mocks):
-        stats = run_daily_module.run_daily(date(2026, 10, 3))
+        stats = run_daily_module.run_daily(date(2026, 10, 1))
 
     saved_orders = mocks["save_orders"].call_args.args[0]
     sales = [v for v in _saved(mocks, Voucher) if v.voucherType == VoucherType.OUTGOING_INVOICE]
     assert stats["orders"] == len(saved_orders) >= 2
     assert len(sales) == len(saved_orders)
-    assert all(v.date == date(2026, 10, 3) for v in sales)
+    assert all(v.date == date(2026, 10, 1) for v in sales)
     assert {p.account.number for v in sales for p in v.postings} == {1500, 3000, 2700}
 
 

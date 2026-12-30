@@ -22,7 +22,10 @@ import pytest
 from tests.golden_fingerprint import CUTOFF, build
 
 GOLDEN = {
-    "orders": (1853, "06c17bcf956dd3d3"),
+    # Round 5b (2026-12-27) re-pinned on purpose: #6 subscription lines are users x unit price, #7 invoices are dated on the first / last working
+    # day, D4 six more departures each replaced by a new customer the next month. Subscription revenue moved by about 0.01 % (rounding of the
+    # quantity), the total by +0.05 % (S04 projects of the replacement customers). Supplier invoices, salary vouchers and payroll gross did not move.
+    "orders": (1852, "d8338484c67b25d1"),
     "supplier_invoices": (745, "4a571fa9fea764a7"),
     # Phase 5 moved operating costs off "the 1st of the month" onto realistic days. The hash is therefore split:
     #   opex_amounts          - descriptions + postings WITHOUT dates. 40e3213e20e9d7e9 was computed on the pre-phase-5 code
@@ -34,13 +37,13 @@ GOLDEN = {
     # cogs_payable_amounts (now hashed on the net column).
     # Re-pinned in round 2, point 3 (COGS split over 3 suppliers per account: 91 months x 2 accounts x 3 = 546 accrual vouchers):
     # these five moved BY DESIGN; what must NOT move is pinned above them: cogs_month_net_totals and opex_non_cogs.
-    "opex_net_amounts": (897, "9bae6f490cc285d3"),  # round 4, step 4a: COGS volume discount 0.975 in 2020-22 (was c61acc2030452f32);  # was (469, 07558a544853af26)
-    "opex_amounts": (897, "e6ae6d43602cf98b"),  # step 4a (was 835eabfee6f4c24f);  # was (469, cd0b0cd25ef42c79) before the split
-    "opex_vouchers": (897, "4fbe66b0c22ce89a"),  # step 4a (was f21f3eeeb33f2036);  # was (469, 9295494bec49bbe1) before the split
+    "opex_net_amounts": (900, "7bd79bc4a810bb23"),  # round 4, step 4a: COGS volume discount 0.975 in 2020-22 (was c61acc2030452f32);  # was (469, 07558a544853af26)
+    "opex_amounts": (900, "5e1e7b0517d043b9"),  # step 4a (was 835eabfee6f4c24f);  # was (469, cd0b0cd25ef42c79) before the split
+    "opex_vouchers": (900, "acd0035fc91daa45"),  # step 4a (was f21f3eeeb33f2036);  # was (469, 9295494bec49bbe1) before the split
     # Round 2, point 3 (COGS split between several suppliers). Computed on the code BEFORE the split and never changed since:
     # the TOTAL net COGS per month and account (91 months x 2 accounts) and every operating-cost voucher that is not a COGS accrual.
     "cogs_month_net_totals": (182, "9f577f455b638004"),  # step 4a (was 9dfd3138eb89540b), the discount scales the monthly COGS
-    "opex_non_cogs": (351, "3da016d63f4abef4"),
+    "opex_non_cogs": (354, "6ced55e2b2b7a61a"),
     # Round 4, step 3 (2026-11-25, decision D1) re-pinned on purpose, in one go: the COGS volume discount, the extra operating costs
     # (opex_extras: 6410 / 6700 / 7320 / 6600 cash purchases, 64 more vouchers), the usage variability of S01-S03 (orders, sales vouchers,
     # the S02 share of the Azure COGS), five hires and individual raises (salary, OTP, hours). What did NOT move: supplier_invoices and
@@ -60,13 +63,13 @@ GOLDEN = {
     # Round 4, step 4a (new, frozen): the decisions about credit notes, payment schedules (lateness, instalments, interest) and bankruptcy claims.
     # Round 5a (2026-12-21) re-pinned on purpose: the hours changed (see hour_entries), so the split of 5000/5099/5400/5420 over PROJECTS changed
     # (S04 projects, E05) and there are more lines. salary_vouchers, otp_vouchers and payroll_gross above did not move: no amount changed.
-    "payroll_dimensions": (13869, "185b2b5e34f4b069"),  # was (11848, 3a511ff938ec58ee) since round 4, step 6
+    "payroll_dimensions": (13859, "443daa2edcc33840"),  # was (11848, 3a511ff938ec58ee) since round 4, step 6
     "fx_terms": (461, "cb44cbc4f8d67ea7"),  # round 4, step 5: Microsoft (USD) / Crayon (EUR) documents with their Norges Bank rate
-    "credit_notes": (31, "1e7a66eeeda01956"),
-    "payment_schedules": (1853, "9ffd6584ccc39ec5"),
-    "estate_claims": (2, "c4e659f0622a0df1"),
-    "sales_vouchers": (1853, "857749653687aeb2"),
-    "revenue_in_gl": 209_036_182.96,
+    "credit_notes": (30, "79aac2214cdab948"),
+    "payment_schedules": (1852, "c294e1b596b71aa9"),
+    "estate_claims": (3, "522240cfda106718"),
+    "sales_vouchers": (1852, "e870854b83454f87"),
+    "revenue_in_gl": 209_140_266.97,
     # With the phase-1 accounts mapped back to the old ones this is the hash frozen BEFORE phase 1 (see
     # golden_fingerprint.PHASE1_TO_LEGACY_ACCOUNTS): phase 1 renumbered accounts and changed nothing else.
     "salary_vouchers": (279, "3e8a7228948c20e2"),
@@ -75,8 +78,8 @@ GOLDEN = {
     # Round 5a (2026-12-21) re-pinned on purpose (was (54513, fb183225d5f67f3c)): E05 logs hours; subscription work is CONTRACT, BILLABLE is only
     # the S04 project hours; 15 % non-billable project time; no hours on Norwegian public holidays. Nothing that carries money moved.
     # Same day, #10: Salg and Okonomi log full INTERNAL days (was (92347, 931facd07960779c)); payroll_dimensions did not move.
-    "hour_entries": (93776, "ec441501ef2778fe"),
-    "revenue_net": 209_036_183,
+    "hour_entries": (93445, "7b6c28635f36a5a6"),
+    "revenue_net": 209_140_267,
     "payroll_gross": 85_780_527,
 }
 
@@ -95,6 +98,6 @@ def test_regression_revenue_and_payroll_up_to_2026_09_30(fingerprint):
     # Round 4, step 3 (2026-11-25, D1): re-pinned on purpose. Revenue +5 521 NOK (+0.003 %): the monthly usage variability is zero-sum
     # over a year, so the yearly revenue is what the price list says (it was 209 030 662). Payroll +4.36 mln (+5.3 %): the five hires of
     # 2024-26 and the individual raises (1-5 %, mean 3 %) instead of a flat 3 % (it was 81 422 455).
-    assert fingerprint["revenue_net"] == 209_036_183
+    assert fingerprint["revenue_net"] == 209_140_267
     assert fingerprint["payroll_gross"] == 85_780_527
-    assert abs(fingerprint["revenue_in_gl"] - 209_036_183) < 0.5  # the ledger's revenue is the regression revenue
+    assert abs(fingerprint["revenue_in_gl"] - 209_140_267) < 0.5  # the ledger's revenue is the regression revenue

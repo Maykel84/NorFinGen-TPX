@@ -50,7 +50,7 @@ from __future__ import annotations
 
 import calendar
 import random
-from datetime import date
+from datetime import date, timedelta
 from typing import Optional
 
 from norfingen.generators.revenue_variability import usage_factor
@@ -66,6 +66,13 @@ from norfingen.generators.macro_shock import extra_consulting_shock_multiplier, 
 from norfingen.generators.seasonality import q4_budget_flush_multiplier
 from norfingen.models.base import TripletexRef
 from norfingen.models.order import Order, OrderLine, OrderStatus
+from norfingen.generators.invoice_dates import (
+    draw_date,
+    last_invoice_day,
+    old_invoice_date,
+    subscription_invoice_date,
+    working_day_on_or_before,
+)
 from norfingen.seed.roster import (
     CUSTOMER_PRICE_MULTIPLIER,
     CUSTOMERS,
@@ -75,6 +82,8 @@ from norfingen.seed.roster import (
     product_by_number,
     product_for_service,
     service_base_price,
+    SERVICE_UNIT,
+    reference_quantity,
     service_by_code_for_customer,
 )
 
@@ -96,7 +105,6 @@ WRITTEN_OFF_SHARE_OF_BAD_DEBT = 0.20  # of which ~20% (0.4% of all) become uncol
 EXTRA_CONSULTING_MONTHS = {4, 5, 6, 10, 11, 12}  # Q2/Q4, like K06 (without the rare Jan/Jul)
 EXTRA_CONSULTING_PROBABILITY = {"Enterprise": 0.15, "Mid-market": 0.08}
 EXTRA_CONSULTING_PRODUCT_NUMBER = "P06"  # product_for_service("S04").number
-EXTRA_CONSULTING_ORDER_DAY = 25  # separate from each subscription customer's invoice_day
 
 INFLATION_BASE_YEAR = 2019
 INFLATION_RATE = 0.03
@@ -142,11 +150,6 @@ def _order_line_for_product(product_number: str, year: int, count: float = 1.0, 
     )
 
 
-def _clamp_day(year: int, month: int, day: int) -> int:
-    last_day = calendar.monthrange(year, month)[1]
-    return min(day, last_day)
-
-
 def determine_order_status(customer_number: str, order_date: date, bad_debt_probability: float = BAD_DEBT_PROBABILITY,
                             written_off_share: float = WRITTEN_OFF_SHARE_OF_BAD_DEBT) -> OrderStatus:
     """Determines the fate of a sales invoice (bad debt) — by default ~2%
@@ -177,14 +180,15 @@ def determine_order_status(customer_number: str, order_date: date, bad_debt_prob
     return OrderStatus.PAID
 
 
-def _build_order(customer: CustomerSeed, year: int, month: int, day: int, order_lines: list[OrderLine],
+def _build_order(customer: CustomerSeed, order_date: date, order_lines: list[OrderLine],
                   bad_debt_probability: float = BAD_DEBT_PROBABILITY, written_off_share: float = WRITTEN_OFF_SHARE_OF_BAD_DEBT,
                   status_override: Optional[OrderStatus] = None) -> Order:
-    order_date = date(year, month, _clamp_day(year, month, day))
+    year, month = order_date.year, order_date.month
     last_day = calendar.monthrange(year, month)[1]
     delivery_date = date(year, month, last_day)
     month_label = f"{MONTH_NAMES_NO[month - 1]} {year}"
-    status = status_override if status_override is not None else determine_order_status(customer.number, order_date, bad_debt_probability, written_off_share)
+    status = status_override if status_override is not None else determine_order_status(
+        customer.number, draw_date(customer.number, order_date), bad_debt_probability, written_off_share)
     return Order(
         customer=TripletexRef(id=numeric_id(customer.number)),
         orderDate=order_date,
@@ -228,11 +232,16 @@ def build_order_lines(customer: CustomerSeed, order_date: date) -> list[OrderLin
         service = service_by_code_for_customer(customer, code)
         base_price = service_base_price(service, customer.segment)
         product = product_for_service(code)
-        price = round(apply_annual_inflation(base_price, order_date.year) * multiplier
-                      * usage_factor(code, order_date.year, order_date.month), 2)  # round 4, step 3: seasonality / usage
+        monthly = apply_annual_inflation(base_price, order_date.year) * multiplier
+        usage = usage_factor(code, order_date.year, order_date.month)  # round 4, step 3: seasonality / usage
+        if SERVICE_UNIT[code] == "PER_HOUR":
+            count, price = 1.0, round(monthly * usage, 2)
+        else:  # round 5b (#6): quantity x unit price; the price is fixed for the year, the quantity varies with the month
+            quantity = reference_quantity(customer, code, order_date.year)
+            count, price = float(max(1, round(quantity * usage))), round(monthly / quantity, 2)
         lines.append(OrderLine(
             product=TripletexRef(id=numeric_id(product.number)),
-            count=1.0,
+            count=count,
             unitPriceExcludingVatCurrency=price,
         ))
     return lines
@@ -271,9 +280,6 @@ def should_generate_extra_consulting(customer: CustomerSeed, month: int, year: i
     return rng.random() < min(threshold, 1.0)
 
 
-LARGE_PROJECT_ORDER_DAY = 26  # separate from EXTRA_CONSULTING_ORDER_DAY (25) and customers' invoice_day
-
-
 def _build_large_project_order(customer: CustomerSeed, year: int, month: int) -> Order:
     """Phase 7, Task 2c — ONE_OFF_LARGE_PROJECT: one, significantly larger
     S04 line (80-200h at the service's hourly rate, instead of the standard
@@ -290,7 +296,7 @@ def _build_large_project_order(customer: CustomerSeed, year: int, month: int) ->
         count=hours,
         unitPriceExcludingVatCurrency=hourly_rate,
     )
-    return _build_order(customer, year, month, LARGE_PROJECT_ORDER_DAY, [line])
+    return _build_order(customer, last_invoice_day(year, month), [line])
 
 
 def generate_monthly_orders(year: int, month: int) -> list[Order]:
@@ -310,9 +316,9 @@ def generate_monthly_orders(year: int, month: int) -> list[Order]:
         pattern = customer.order_pattern
 
         if pattern in ("A", "B", "C"):
-            order_date = date(year, month, _clamp_day(year, month, customer.invoice_day))
-            if not event_aware_is_customer_active(customer, order_date):
+            if not event_aware_is_customer_active(customer, old_invoice_date(customer, year, month)):
                 continue
+            order_date = subscription_invoice_date(customer, year, month)
 
             event_state = customer_event_state_asof(customer.number, year, month)
             bad_debt_probability = BAD_DEBT_PROBABILITY
@@ -328,7 +334,7 @@ def generate_monthly_orders(year: int, month: int) -> list[Order]:
 
             lines = build_order_lines(customer, order_date)
             orders.append(_build_order(
-                customer, year, month, customer.invoice_day, lines,
+                customer, order_date, lines,
                 bad_debt_probability=bad_debt_probability, written_off_share=written_off_share,
                 status_override=status_override,
             ))
@@ -336,7 +342,8 @@ def generate_monthly_orders(year: int, month: int) -> list[Order]:
             if event_state.triggered_this_month == "BANKRUPTCY":
                 continue  # last invoice already issued (written off) — customer disappears starting next month
 
-            if event_state.triggered_this_month == "ONE_OFF_LARGE_PROJECT":
+            large_project = event_state.triggered_this_month == "ONE_OFF_LARGE_PROJECT"
+            if large_project:
                 orders.append(_build_large_project_order(customer, year, month))
 
             if should_generate_extra_consulting(customer, month, year):
@@ -345,14 +352,17 @@ def generate_monthly_orders(year: int, month: int) -> list[Order]:
                 extra_line = _order_line_for_product(
                     EXTRA_CONSULTING_PRODUCT_NUMBER, year, count=1.0, unit_price=price,
                 )
-                orders.append(_build_order(customer, year, month, EXTRA_CONSULTING_ORDER_DAY, [extra_line]))
+                day = last_invoice_day(year, month)
+                if large_project:  # one order per customer and date: the smaller one goes out a working day earlier
+                    day = working_day_on_or_before(day - timedelta(days=1))
+                orders.append(_build_order(customer, day, [extra_line]))
 
         elif pattern == "D":
             if is_customer_active(customer, date(year, month, 1)) and should_generate_consulting(month, year):
                 rng = random.Random(f"{customer.number}-{year}-{month}")
                 price = rng.uniform(CONSULTING_PRICE_MIN, CONSULTING_PRICE_MAX)
                 line = _order_line_for_product("P06", year, count=1.0, unit_price=round(price, 2))
-                orders.append(_build_order(customer, year, month, 1, [line]))
+                orders.append(_build_order(customer, last_invoice_day(year, month), [line]))
 
         else:
             raise ValueError(f"Unknown order_pattern: {pattern!r} for customer {customer.number}")

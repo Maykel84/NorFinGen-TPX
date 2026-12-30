@@ -374,7 +374,7 @@ async def list_customers(search: str | None, segment: str | None, active_only: b
     n = v.limit(limit)
     rows = await db.fetch(
         """
-        SELECT id, customer_number, name, organization_number, segment, city, nace_code, nace_name, onboarding_date, churn_date,
+        SELECT id, customer_number, name, organization_number, segment, city, nace_code, nace_name, onboarding_date, churn_date, churn_reason, users_count,
                (churn_date IS NULL AND NOT is_inactive) AS is_active
         FROM customers
         WHERE ($1::text IS NULL OR name ILIKE '%' || $1 || '%' OR customer_number = $1 OR nace_name ILIKE '%' || $1 || '%')
@@ -446,7 +446,7 @@ async def product_catalog() -> dict[str, Any]:
         "SELECT id, number, name, description, sales_price, is_inactive, service_code FROM products ORDER BY number"
     )
     services = await db.fetch(
-        "SELECT code, name, description, billing_model, availability, base_price_enterprise, base_price_mid, base_price_smb FROM services ORDER BY code"
+        "SELECT code, name, description, billing_model, availability, base_price_enterprise, base_price_mid, base_price_smb, unit, unit_price_enterprise, unit_price_mid, unit_price_smb FROM services ORDER BY code"
     )
     return {"products": v.rows_to_dicts(products), "services": v.rows_to_dicts(services)}
 

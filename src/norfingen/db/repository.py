@@ -49,6 +49,9 @@ from norfingen.seed.roster import (
     DEPARTMENTS,
     EMPLOYEES,
     NORWEGIAN_POSTAL_CODES,
+    SERVICE_UNIT,
+    list_unit_price,
+    reference_users,
     PRODUCTS,
     SERVICES,
     SUPPLIER_ADDRESSES,
@@ -134,6 +137,8 @@ ACCOUNTS_SEED: list[tuple[int, str, str, Optional[int]]] = [
     (8150, "Annen rentekostnad", "FINANCIAL_EXPENSE", None),
     # Round 4, step 4a: default interest paid by customers who pay 15+ days late - a financial income, below EBIT.
     (8050, "Annen renteinntekt", "FINANCIAL_INCOME", None),
+    # Round 5b, #12: interest on the bank deposit (generators/deposit_interest.py).
+    (8040, "Renteinntekt bankinnskudd", "FINANCIAL_INCOME", None),
     # Round 4, step 5: realised and unrealised exchange differences on the USD / EUR supplier documents, below EBIT.
     (8060, "Valutagevinst (agio)", "FINANCIAL_INCOME", None),
     (8160, "Valutatap (disagio)", "FINANCIAL_EXPENSE", None),
@@ -300,6 +305,11 @@ def seed_reference_data(as_of: Optional[date] = None) -> None:
                 (emp_id, employee.start_date, "ORDINARY", "FIXED_SALARY", 37.5, 100.0, "ZONE_1"),
             )
 
+        reference_day = as_of
+        if reference_day is None:  # like seed_projects: the newest ledger date, never the wall clock
+            cur.execute("SELECT MAX(date) FROM vouchers")
+            row = cur.fetchone()
+            reference_day = row[0] if row and isinstance(row[0], date) else date.min
         for customer in CUSTOMERS:
             nace = CUSTOMER_NACE[customer.number]
             postal_code = NORWEGIAN_POSTAL_CODES[customer.city]
@@ -307,8 +317,8 @@ def seed_reference_data(as_of: Optional[date] = None) -> None:
                 """INSERT INTO customers
                        (id, name, customer_number, city, country_id, currency_id,
                         onboarding_date, churn_date, segment, price_multiplier,
-                        nace_code, nace_name, postal_code)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        nace_code, nace_name, postal_code, churn_reason, users_count)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (id) DO UPDATE SET
                        onboarding_date = EXCLUDED.onboarding_date,
                        churn_date = EXCLUDED.churn_date,
@@ -316,13 +326,18 @@ def seed_reference_data(as_of: Optional[date] = None) -> None:
                        price_multiplier = EXCLUDED.price_multiplier,
                        nace_code = EXCLUDED.nace_code,
                        nace_name = EXCLUDED.nace_name,
-                       postal_code = EXCLUDED.postal_code""",
+                       postal_code = EXCLUDED.postal_code,
+                       churn_reason = EXCLUDED.churn_reason,
+                       users_count = EXCLUDED.users_count""",
                 (
                     numeric_id(customer.number), customer.name, customer.number, customer.city,
                     NORWAY_COUNTRY_ID, NOK_CURRENCY_ID,
                     customer.onboarding_date, customer.churn_date, customer.segment,
                     CUSTOMER_PRICE_MULTIPLIER[customer.number],
                     nace.code, nace.name, postal_code,
+                    # round 5b: the reason only once the departure has happened; the number of users as of the day being generated
+                    customer.churn_reason if customer.churn_date and customer.churn_date <= reference_day else None,
+                    round(reference_users(customer, max(reference_day, customer.onboarding_date).year)) if customer.order_pattern != "D" else None,
                 ),
             )
 
@@ -403,8 +418,9 @@ def seed_services() -> None:
             cur.execute(
                 """INSERT INTO services
                        (code, name, description, billing_model, availability,
-                        base_price_enterprise, base_price_mid, base_price_smb)
-                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                        base_price_enterprise, base_price_mid, base_price_smb,
+                        unit, unit_price_enterprise, unit_price_mid, unit_price_smb)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                    ON CONFLICT (code) DO UPDATE SET
                        name = EXCLUDED.name,
                        description = EXCLUDED.description,
@@ -412,11 +428,17 @@ def seed_services() -> None:
                        availability = EXCLUDED.availability,
                        base_price_enterprise = EXCLUDED.base_price_enterprise,
                        base_price_mid = EXCLUDED.base_price_mid,
-                       base_price_smb = EXCLUDED.base_price_smb""",
+                       base_price_smb = EXCLUDED.base_price_smb,
+                       unit = EXCLUDED.unit,
+                       unit_price_enterprise = EXCLUDED.unit_price_enterprise,
+                       unit_price_mid = EXCLUDED.unit_price_mid,
+                       unit_price_smb = EXCLUDED.unit_price_smb""",
                 (
                     service.code, service.name, service.description,
                     service.billing_model.value, service.availability.value,
                     service.base_price_enterprise, service.base_price_mid, service.base_price_smb,
+                    SERVICE_UNIT[service.code],
+                    *(list_unit_price(service, segment) for segment in ("Enterprise", "Mid-market", "SMB")),
                 ),
             )
     conn.commit()
@@ -919,6 +941,20 @@ def get_credit_total(account_number: int, start: date, end: date) -> float:
             """SELECT COALESCE(SUM(-p.amount), 0) FROM postings p JOIN vouchers v ON v.id = p.voucher_id
                WHERE p.account_number = %s AND p.amount < 0 AND v.date BETWEEN %s AND %s""",
             (account_number, start, end),
+        )
+        total = cur.fetchone()[0]
+    conn.commit()
+    return round(float(total), 2)
+
+
+def get_account_balance(account_number: int, up_to: date) -> float:
+    """Debit-positive balance of one account at the end of `up_to`."""
+    conn = get_connection()
+    with conn.cursor() as cur:
+        cur.execute(
+            """SELECT COALESCE(SUM(p.amount), 0) FROM postings p JOIN vouchers v ON v.id = p.voucher_id
+               WHERE p.account_number = %s AND v.date <= %s""",
+            (account_number, up_to),
         )
         total = cur.fetchone()[0]
     conn.commit()

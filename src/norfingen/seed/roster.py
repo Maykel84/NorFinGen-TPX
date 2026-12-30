@@ -11,8 +11,8 @@ from __future__ import annotations
 
 import random
 import re
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import Optional
 
 from norfingen.models.service import BillingModel, Service, ServiceSegmentAvailability
@@ -49,6 +49,8 @@ class CustomerSeed:
     payment_terms: int = 30  # days until due date (net 14/30/45)
     onboarding_date: date = field(kw_only=True)  # start-of-relationship date — no orders before this date
     churn_date: Optional[date] = field(default=None, kw_only=True)  # departure date — no orders after this date (None = no churn)
+    churn_reason: Optional[str] = field(default=None, kw_only=True)  # round 5b: why the customer left (None = still a customer)
+    price_like: Optional[str] = field(default=None, kw_only=True)  # round 5b: a replacement customer buys on the price terms of the one it replaced
 
 
 @dataclass(frozen=True)
@@ -170,7 +172,7 @@ CUSTOMERS: list[CustomerSeed] = [
     CustomerSeed("K01", "Bergström Industri AS", "Enterprise", "Bergen", "B", "P01", "P04",
                  invoice_day=3, payment_terms=30, onboarding_date=date(2019, 3, 1)),  # first customer
     CustomerSeed("K02", "Halvorsen & Partnere AS", "Mid-market", "Oslo", "A", "P02", None,
-                 invoice_day=7, payment_terms=14, onboarding_date=date(2019, 6, 1)),  # fast payer
+                 invoice_day=7, payment_terms=14, onboarding_date=date(2019, 6, 1), churn_date=date(2025, 4, 30), churn_reason="Flyttet drift internt etter fusjon"),  # fast payer
     CustomerSeed("K03", "Nordkraft Energi AS", "Enterprise", "Tromsø", "B", "P01", "P04",
                  invoice_day=1, payment_terms=45, onboarding_date=date(2019, 4, 15),  # large customer, longer terms
                  # Phase 7c, Task 1 — MAJOR_INCIDENT_2023 (ENTERPRISE_CONTRACT_LOSS):
@@ -187,13 +189,13 @@ CUSTOMERS: list[CustomerSeed] = [
                  # receivables-collection problem.
                  churn_date=date(2023, 4, 1)),
     CustomerSeed("K04", "Solberg Bygg AS", "SMB", "Stavanger", "A", "P03", None,
-                 invoice_day=10, payment_terms=30, onboarding_date=date(2020, 8, 1)),  # once the team had stabilized
+                 invoice_day=10, payment_terms=30, onboarding_date=date(2020, 8, 1), churn_date=date(2023, 4, 30), churn_reason="Kostnadskutt"),  # once the team had stabilized
     CustomerSeed("K05", "Fjord Logistikk AS", "Mid-market", "Bergen", "A", "P02", None,
-                 invoice_day=5, payment_terms=30, onboarding_date=date(2019, 9, 1)),
+                 invoice_day=5, payment_terms=30, onboarding_date=date(2019, 9, 1), churn_date=date(2023, 2, 28), churn_reason="Byttet til annen leverandør (pris)"),
     CustomerSeed("K06", "Telemark Konsult AS", "SMB", "Skien", "D", None, None,
                  invoice_day=None, payment_terms=14, onboarding_date=date(2022, 3, 1)),  # consulting — last one, irregular
     CustomerSeed("K07", "Østfold Finans AS", "Mid-market", "Fredrikstad", "B", "P02", "P05",
-                 invoice_day=15, payment_terms=30, onboarding_date=date(2020, 1, 1)),
+                 invoice_day=15, payment_terms=30, onboarding_date=date(2020, 1, 1), churn_date=date(2024, 5, 31), churn_reason="Oppkjøpt, ny eier har egen IT-leverandør"),
     CustomerSeed("K08", "Innlandet Helse AS", "Enterprise", "Hamar", "A", "P01", None,
                  invoice_day=1, payment_terms=45, onboarding_date=date(2019, 7, 15)),
     CustomerSeed("K09", "Vestfold Handel AS", "SMB", "Tønsberg", "A", "P03", None,
@@ -241,7 +243,7 @@ _NEW_CUSTOMER_SEED_DATA: list[tuple[int, str, str, str, date, int, int, Optional
     (27, "Grenland Energi AS", "Enterprise", "Porsgrunn", date(2022, 9, 1), 4, 45, None),
     (32, "Harstad Finans AS", "Mid-market", "Harstad", date(2022, 9, 1), 10, 30, None),
     (34, "Kristiansund Transport AS", "Mid-market", "Kristiansund", date(2022, 9, 1), 15, 14, None),
-    (46, "Lillestrøm Verksted AS", "SMB", "Lillestrøm", date(2022, 9, 1), 16, 30, None),
+    (46, "Lillestrøm Verksted AS", "SMB", "Lillestrøm", date(2022, 9, 1), 16, 30, date(2024, 8, 31)),  # round 5b churn (D4)
     # --- 2023: +8 (3 Enterprise, 3 Mid-market, 2 SMB) ---
     (13, "Trøndelag Industri AS", "Enterprise", "Trondheim", date(2023, 1, 16), 4, 45, None),
     (14, "Sørlandet Rådgivning AS", "Mid-market", "Arendal", date(2023, 2, 27), 9, 30, None),
@@ -256,7 +258,7 @@ _NEW_CUSTOMER_SEED_DATA: list[tuple[int, str, str, str, date, int, int, Optional
     (22, "Gjøvik Verksted AS", "SMB", "Gjøvik", date(2024, 2, 12), 26, 30, None),
     (23, "Møre Industri AS", "Enterprise", "Ålesund", date(2024, 3, 18), 7, 45, None),
     (24, "Hedmark Logistikk AS", "Mid-market", "Elverum", date(2024, 4, 22), 16, 30, None),
-    (25, "Halden Design AS", "SMB", "Halden", date(2024, 5, 27), 21, 30, None),
+    (25, "Halden Design AS", "SMB", "Halden", date(2024, 5, 27), 21, 30, date(2026, 4, 30)),  # round 5b churn (D4)
     (26, "Kongsberg Teknikk AS", "Enterprise", "Kongsberg", date(2024, 7, 1), 9, 45, None),
     (47, "Skien Data AS", "SMB", "Skien", date(2024, 6, 16), 22, 30, None),
     (28, "Molde Sjømat AS", "SMB", "Molde", date(2024, 9, 9), 19, 30, None),
@@ -292,6 +294,36 @@ CUSTOMERS.extend(
 )
 
 
+# Round 5b (decision D4, variant C): every departure added in round 5b is replaced by a new (fictitious) customer of the same segment that starts
+# on the first day of the next month and buys on the same price terms, so churn shows in the data without moving revenue or margin.
+# (number, name, city, replaces)
+_REPLACEMENT_SEED_DATA: list[tuple[int, str, str, str]] = [
+    (101, "Karmøy Logistikk AS", "Karmøy", "K05"),
+    (102, "Egersund Bygg AS", "Egersund", "K04"),
+    (103, "Florø Finans AS", "Florø", "K07"),
+    (104, "Otta Verksted AS", "Otta", "K46"),
+    (105, "Orkanger Partnere AS", "Orkanger", "K02"),
+    (106, "Grimstad Design AS", "Grimstad", "K25"),
+]
+
+
+def _replacement(number: int, name: str, city: str, replaces: str) -> CustomerSeed:
+    old = next(c for c in CUSTOMERS if c.number == replaces)
+    return CustomerSeed(
+        f"K{number}", name, old.segment, city, "A", invoice_day=old.invoice_day, payment_terms=old.payment_terms,
+        onboarding_date=old.churn_date + timedelta(days=1), price_like=old.number,
+    )
+
+
+CUSTOMERS.extend([_replacement(*row) for row in _REPLACEMENT_SEED_DATA])
+
+_CHURN_REASONS: dict[str, str] = {
+    "K03": "Byttet til annen leverandør", "K09": "Avviklet driftsavtalen", "K15": "Kostnadskutt",
+    "K46": "Byttet til annen leverandør (responstid)", "K25": "Kostnadskutt",
+}
+CUSTOMERS[:] = [replace(c, churn_reason=_CHURN_REASONS[c.number]) if c.number in _CHURN_REASONS else c for c in CUSTOMERS]
+
+
 def _customer_price_multiplier(customer_number: str) -> float:
     """Individual price multiplier per customer — simulates the outcome of
     contract-signing negotiations (±8%), fixed once and for good.
@@ -307,7 +339,7 @@ def _customer_price_multiplier(customer_number: str) -> float:
 # separate CustomerSeed field — computed once at module import from the
 # customer number.
 CUSTOMER_PRICE_MULTIPLIER: dict[str, float] = {
-    c.number: _customer_price_multiplier(c.number) for c in CUSTOMERS
+    c.number: _customer_price_multiplier(c.price_like or c.number) for c in CUSTOMERS
 }
 
 
@@ -406,6 +438,12 @@ CUSTOMER_NACE: dict[str, NaceCode] = {
     "K48": NaceCode("43.210", "Elektrisk installasjonsarbeid"),  # Levanger Elektro
     "K49": NaceCode("41.200", "Oppføring av bygninger"),  # Mo i Rana Bygg
     "K50": NaceCode("74.100", "Spesialisert designvirksomhet"),  # Jessheim Design
+    "K101": NaceCode("49.410", "Godstransport på vei"),  # Karmøy Logistikk
+    "K102": NaceCode("41.200", "Oppføring av bygninger"),  # Egersund Bygg
+    "K103": NaceCode("64.190", "Bankvirksomhet ellers"),  # Florø Finans
+    "K104": NaceCode("45.200", "Vedlikehold og reparasjon av motorvogner"),  # Otta Verksted
+    "K105": NaceCode("69.100", "Juridisk tjenesteyting"),  # Orkanger Partnere
+    "K106": NaceCode("74.100", "Spesialisert designvirksomhet"),  # Grimstad Design
 }
 
 
@@ -464,6 +502,12 @@ NORWEGIAN_POSTAL_CODES: dict[str, str] = {
     "Sarpsborg": "1721",
     "Steinkjer": "7713",
     "Stjørdal": "7500",
+    "Karmøy": "4250",
+    "Egersund": "4370",
+    "Florø": "6900",
+    "Otta": "2670",
+    "Orkanger": "7300",
+    "Grimstad": "4876",
 }
 
 
@@ -610,15 +654,17 @@ PROJECTS: list[ProjectSeed] = [
 # invoice and ends on the last working day before the invoice. The BILLABLE hours logged on it equal the invoiced quantity exactly
 # (hours_generator.s04_day_hours). tests/test_round5a_hours.py compares this list with the invoices order_generator really produces.
 S04_LARGE_PROJECT_INVOICES: list[tuple[str, date, float]] = [
-    ("K01", date(2020, 5, 26), 200.0),
-    ("K01", date(2020, 7, 26), 115.5),
-    ("K10", date(2023, 1, 26), 158.5),
-    ("K11", date(2023, 3, 26), 174.4),
-    ("K16", date(2024, 12, 26), 82.1),
-    ("K21", date(2026, 2, 26), 105.0),
-    ("K16", date(2026, 3, 26), 194.6),
-    ("K20", date(2026, 8, 26), 173.9),
-    ("K14", date(2026, 11, 26), 187.6),
+    ("K01", date(2020, 5, 29), 200.0),
+    ("K01", date(2020, 7, 31), 115.5),
+    ("K10", date(2023, 1, 31), 158.5),
+    ("K11", date(2023, 3, 31), 174.4),
+    ("K16", date(2024, 12, 31), 82.1),
+    ("K21", date(2026, 2, 27), 105.0),
+    ("K16", date(2026, 3, 31), 194.6),
+    ("K20", date(2026, 8, 31), 173.9),
+    ("K14", date(2026, 11, 30), 187.6),
+    # added in round 5b (a replacement customer's project); appended at the END so that PRJ051-059 keep their numbers
+    ("K105", date(2025, 8, 29), 137.4),
 ]
 
 
@@ -826,7 +872,8 @@ def get_service_price_table(customer: CustomerSeed) -> list[Service]:
     customers onboarded from that date on — so that the price cut for new
     customers (Phase 4) doesn't retroactively break revenue/margin in the
     years when older customers were the sole (or majority) revenue base."""
-    if customer.onboarding_date < CUSTOMER_PRICING_COHORT_CUTOFF:
+    terms = customer_by_number(customer.price_like) if customer.price_like else customer
+    if terms.onboarding_date < CUSTOMER_PRICING_COHORT_CUTOFF:
         return LEGACY_SERVICES
     return SCALE_SERVICES
 
@@ -1183,3 +1230,34 @@ def numeric_id(code: str) -> int:
     order). Handles both single-letter (E/K/L/P) and multi-letter (PRJ)
     prefixes."""
     return int(re.sub(r"^[A-Za-z]+", "", code))
+
+
+# Round 5b (#6): what a subscription line is priced by. The invoice line of S01-S03 is (number of users / devices) x (price per unit): the unit price
+# is the customer's yearly price divided by its reference quantity, so the amount stays at the level it had as a lump sum, and the quantity carries
+# the growth of the customer and the monthly usage variation. S04 stays priced by the hour.
+SERVICE_UNIT: dict[str, str] = {"S01": "PER_USER_MONTH", "S02": "PER_USER_MONTH", "S03": "PER_DEVICE_MONTH", "S04": "PER_HOUR"}
+USERS_AT_ONBOARDING: dict[str, tuple[int, int]] = {"Enterprise": (120, 180), "Mid-market": (55, 85), "SMB": (14, 26)}
+USERS_GROWTH_PER_YEAR = 0.02
+DEVICES_PER_USER = 1.4
+TYPICAL_USERS: dict[str, int] = {segment: (low + high) // 2 for segment, (low, high) in USERS_AT_ONBOARDING.items()}
+
+
+def reference_users(customer: CustomerSeed, year: int) -> float:
+    """The customer's usual number of users in a year (before the monthly usage variation)."""
+    low, high = USERS_AT_ONBOARDING[customer.segment]
+    start = random.Random(f"users-{customer.price_like or customer.number}").randint(low, high)
+    return start * (1 + USERS_GROWTH_PER_YEAR) ** max(0, year - customer.onboarding_date.year)
+
+
+def reference_quantity(customer: CustomerSeed, service_code: str, year: int) -> float:
+    users = reference_users(customer, year)
+    return users * DEVICES_PER_USER if SERVICE_UNIT[service_code] == "PER_DEVICE_MONTH" else users
+
+
+def list_unit_price(service: Service, segment: str) -> Optional[float]:
+    """The catalog price per unit (base year 2019): the segment's monthly price divided by the quantity of a typical customer."""
+    base = service_base_price(service, segment)
+    if base is None or SERVICE_UNIT[service.code] == "PER_HOUR":
+        return base
+    quantity = TYPICAL_USERS[segment] * (DEVICES_PER_USER if SERVICE_UNIT[service.code] == "PER_DEVICE_MONTH" else 1)
+    return round(base / quantity, 2)

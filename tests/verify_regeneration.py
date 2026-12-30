@@ -23,7 +23,7 @@ import psycopg2
 # regenerated up to an earlier day than today (the default is the real current_date).
 _AS_OF = f"DATE '{os.environ['VERIFY_AS_OF']}'" if os.environ.get("VERIFY_AS_OF") else "current_date"
 
-FROZEN_REVENUE = 209_036_183       # net revenue up to 2026-09-30 (docs/SPEC_poprawki_ksiegowe.md, decision (c); re-pinned in round 4 step 3 from 209 030 662: zero-sum usage variability, +0.003 %)
+FROZEN_REVENUE = 209_140_267       # net revenue up to 2026-09-30 (round 5b: was 209_036_183; docs/SPEC_poprawki_ksiegowe.md, decision (c); re-pinned in round 4 step 3 from 209 030 662: zero-sum usage variability, +0.003 %)
 FROZEN_PAYROLL_GROSS = 85_780_527  # wage types 100 + 260 up to 2026-09-30 (round 4 step 3: was 81 422 455; five hires 2024-26, individual raises)
 
 

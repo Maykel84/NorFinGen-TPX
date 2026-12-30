@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Optional
 
+from norfingen.generators.invoice_dates import draw_date
 from norfingen.generators.dimensions import revenue_project
 from norfingen.generators.sales_voucher import (
     ACCOUNT_OUTPUT_VAT,
@@ -67,7 +68,7 @@ def credit_note_for(order: Order) -> Optional[CreditNote]:
     if order.invoiceDate is None or order.status == OrderStatus.WRITTEN_OFF:
         return None
     customer = customer_by_id(order.customer.id)
-    rng = random.Random(f"credit-note-{customer.number}-{order.invoiceDate.isoformat()}")
+    rng = random.Random(f"credit-note-{customer.number}-{draw_date(customer.number, order.invoiceDate).isoformat()}")
     if rng.random() >= CREDIT_NOTE_PROBABILITY:
         return None
     is_full = rng.random() < FULL_CREDIT_SHARE

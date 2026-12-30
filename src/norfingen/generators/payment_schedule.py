@@ -23,6 +23,7 @@ import random
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from norfingen.generators.invoice_dates import draw_date
 from norfingen.generators.credit_note import credit_note_for
 from norfingen.generators.sales_voucher import order_gross_amount
 from norfingen.models.order import Order, OrderStatus
@@ -105,10 +106,10 @@ def payment_schedule(order: Order) -> list[Instalment]:
     if order.status == OrderStatus.OVERDUE:
         delay = OVERDUE_INTENT_DELAY_DAYS
     else:
-        delay = late_delay_days(customer.number, order.invoiceDate)
+        delay = late_delay_days(customer.number, draw_date(customer.number, order.invoiceDate))
     first_date = next_working_day(due + timedelta(days=delay))
 
-    split = random.Random(f"partial-payment-{customer.number}-{order.invoiceDate.isoformat()}")
+    split = random.Random(f"partial-payment-{customer.number}-{draw_date(customer.number, order.invoiceDate).isoformat()}")
     if order.status != OrderStatus.OVERDUE and owed >= 1.0 and split.random() < PARTIAL_PAYMENT_PROBABILITY:
         first = round(owed * split.uniform(PARTIAL_FIRST_SHARE_MIN, PARTIAL_FIRST_SHARE_MAX), 2)
         second_date = next_working_day(first_date + timedelta(days=split.randint(PARTIAL_GAP_MIN_DAYS, PARTIAL_GAP_MAX_DAYS)))

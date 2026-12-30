@@ -45,13 +45,13 @@ def test_days_of_a_month_add_up_to_the_monthly_output_exactly(year, month):
 
 
 def test_a_days_slice_contains_only_objects_dated_on_that_day():
-    for d in (date(2026, 10, 3), date(2026, 10, 25), date(2024, 11, 1)):
+    for d in (date(2026, 10, 1), date(2026, 10, 25), date(2024, 11, 1)):
         assert all(o.orderDate == d for o in orders_dated(d))
         assert all(i.invoiceDate == d for i in supplier_invoices_dated(d))
         assert all(v.date == d for v in operating_vouchers_dated(d))
 
 
 def test_cache_does_not_let_a_caller_mutate_the_month():
-    first = orders_dated(date(2026, 10, 3))
+    first = orders_dated(date(2026, 10, 1))
     first.clear()  # callers get lists, but the cached month is a tuple
-    assert orders_dated(date(2026, 10, 3)), "clearing the returned list must not affect the cached month"
+    assert orders_dated(date(2026, 10, 1)), "clearing the returned list must not affect the cached month"

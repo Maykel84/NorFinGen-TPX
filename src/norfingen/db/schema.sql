@@ -392,6 +392,13 @@ ALTER TABLE customers ADD COLUMN IF NOT EXISTS price_multiplier NUMERIC(5,4);
 -- NACE/SN2007 addendum — the customer's industry code (roster.CUSTOMER_NACE), purely descriptive.
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS nace_code VARCHAR(10);
 ALTER TABLE customers ADD COLUMN IF NOT EXISTS nace_name VARCHAR(200);
+-- Round 5b: why a customer left and how many users it has (the quantity on its subscription invoices); what each service is priced by.
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS churn_reason TEXT;
+ALTER TABLE customers ADD COLUMN IF NOT EXISTS users_count INTEGER;
+ALTER TABLE services ADD COLUMN IF NOT EXISTS unit VARCHAR(20);
+ALTER TABLE services ADD COLUMN IF NOT EXISTS unit_price_enterprise NUMERIC(12,2);
+ALTER TABLE services ADD COLUMN IF NOT EXISTS unit_price_mid NUMERIC(12,2);
+ALTER TABLE services ADD COLUMN IF NOT EXISTS unit_price_smb NUMERIC(12,2);
 
 -- Step 2 — fix: payroll (SalaryTransaction) never generated a matching
 -- OUTGOING bank transaction (a gap since Tier 2, not a Phase 6 regression —

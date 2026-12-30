@@ -36,7 +36,7 @@ from norfingen.seed.roster import (
 def test_roster_counts_match_docs():
     assert len(DEPARTMENTS) == 4
     assert len(EMPLOYEES) == 22  # Faza 6: 17 (E17 ostatni); runda 4, krok 3: + E18-E22 (2024-2026)
-    assert len(CUSTOMERS) == 50  # Faza 4: 12 + K13-K50
+    assert len(CUSTOMERS) == 56  # 50 + 6 replacements (round 5b)
     assert len(SUPPLIERS) == 8
     assert len(PRODUCTS) == 7  # Faza 2: +P07 Cyberbezpieczeństwo (S03)
     assert len(SERVICES) == 4
@@ -211,7 +211,7 @@ def test_calc_brutto_with_raises_compounds_annually():
 def test_projects_seed_data():
     # Faza 4: jeden projekt per klient (1:1, PRJnnn <-> Knnn), nie 8 ręcznie
     # utrzymywanych wpisów jak przed Fazą 4.
-    assert len(PROJECTS) == 50
+    assert len(PROJECTS) == 56
     prj005 = project_by_number("PRJ005")
     assert prj005.customer_id == 5
     assert prj005.start_date == date(2019, 9, 1)  # = K05 (Fjord Logistikk AS) onboarding_date

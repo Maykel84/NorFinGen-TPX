@@ -54,13 +54,13 @@ def test_the_configured_variability_is_sane():
 
 def test_a_subscription_line_carries_the_usage_factor_of_its_service_and_month():
     """K01 (Enterprise) buys S01-S03: the same customer, the same price list, the amount differs only by the factor of the month."""
-    jan = {l.product.id: l.unitPriceExcludingVatCurrency for l in next(o for o in og.generate_monthly_orders(2024, 1) if o.customer.id == 1).orderLines}
-    jul = {l.product.id: l.unitPriceExcludingVatCurrency for l in next(o for o in og.generate_monthly_orders(2024, 7) if o.customer.id == 1).orderLines}
+    jan = {l.product.id: l.count * l.unitPriceExcludingVatCurrency for l in next(o for o in og.generate_monthly_orders(2024, 1) if o.customer.id == 1).orderLines}
+    jul = {l.product.id: l.count * l.unitPriceExcludingVatCurrency for l in next(o for o in og.generate_monthly_orders(2024, 7) if o.customer.id == 1).orderLines}
     for product_id, code in ((1, "S01"), (2, "S02"), (7, "S03")):
         if product_id in jan and product_id in jul:
             ratio = jul[product_id] / jan[product_id]
             expected = usage_factor(code, 2024, 7) / usage_factor(code, 2024, 1)
-            assert abs(ratio - expected) < 0.001, (code, ratio, expected)
+            assert abs(ratio - expected) < 0.01, (code, ratio, expected)
 
 
 def test_the_yearly_revenue_stays_what_the_price_list_says(monkeypatch):

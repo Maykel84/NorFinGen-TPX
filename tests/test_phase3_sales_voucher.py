@@ -144,7 +144,5 @@ def test_no_vat_invoice_has_no_2700_line():
     assert voucher.validate_balance()
 
 
-def test_the_invoice_date_may_be_a_weekend():
-    weekend = [o for o in _orders() if o.invoiceDate.weekday() >= 5]
-    assert len(weekend) > 100
-    assert all(build_sales_voucher(o).date == o.invoiceDate for o in weekend)
+def test_the_voucher_keeps_the_invoice_date():
+    assert all(build_sales_voucher(o).date == o.invoiceDate for o in _orders())

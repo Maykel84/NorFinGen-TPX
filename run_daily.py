@@ -64,6 +64,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 from norfingen.db.repository import (  # noqa: E402
     ensure_schema,
+    get_account_balance,
     get_asset_additions,
     get_credit_total,
     get_dimension_actuals,
@@ -105,6 +106,7 @@ from norfingen.generators.fx_revaluation import (  # noqa: E402
 from norfingen.generators.credit_note import build_credit_note_voucher, credit_note_for  # noqa: E402
 from norfingen.generators.budget import budget_rows, is_budget_day  # noqa: E402
 from norfingen.generators.depreciation import depreciation_voucher  # noqa: E402
+from norfingen.generators.deposit_interest import deposit_interest_voucher, month_opening_date  # noqa: E402
 from norfingen.generators.income_tax import advance_tax_payment_voucher, instalment_dates, tax_voucher  # noqa: E402
 from norfingen.generators.pension import (  # noqa: E402
     ACCOUNT_PENSION_LIABILITY,
@@ -281,6 +283,12 @@ def process_day(target_date: date, skip_setup: bool = False) -> dict:
         depreciation = depreciation_voucher(target_date, get_asset_additions(target_date))
         if depreciation is not None:
             save_all(depreciation)
+
+    # 7b. Odsetki od depozytu (runda 5b, #12): w ostatnim dniu roboczym, od salda z początku miesiąca (ponowny przebieg dnia nic nie zmienia).
+    if target_date == last_working_day(year, month):
+        interest = deposit_interest_voucher(target_date, get_account_balance(1910, month_opening_date(target_date)))
+        if interest is not None:
+            save_all(interest)
 
     # 8. Kwartalna wpłata składki OTP: to, co naliczono w minionym kwartale (nie saldo konta, więc ponowny przebieg dnia nic nie zmienia).
     quarter = quarter_paid_on(target_date)

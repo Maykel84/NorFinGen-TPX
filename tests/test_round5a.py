@@ -71,7 +71,7 @@ def test_s04_seeds_match_the_hourly_invoices():
 
 
 def test_project_numbers_and_types():
-    assert len(PROJECTS) == 50 and len(S04_PROJECTS) == 9
+    assert len(PROJECTS) == 56 and len(S04_PROJECTS) == 10
     assert len({p.number for p in ALL_PROJECTS}) == len(ALL_PROJECTS)
     assert all(p.project_type == "S04" and p.end_date and p.planned_hours for p in S04_PROJECTS)
 

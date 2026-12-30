@@ -522,12 +522,12 @@ GROUP BY voucher_number;
 -- które nie uwzględniało faktur weekendowych gubionych przez przebieg dzienny).
 -- PASS = 0 wierszy.
 --
--- REG_A: przychód bez MVA do 2026-09-30 = 209 036 183 NOK. (Runda 4, krok 3, 2026-11-25: przepięte z 209 030 662 - zmienność użycia
+-- REG_A: przychód bez MVA do 2026-09-30 = 209 140 267 NOK. (Runda 5b, 2026-12-27: przepięte z 209 036 183, +0,05 % - cena x liczba użytkowników i projekty S04 nowych klientów.) (Runda 4, krok 3, 2026-11-25: przepięte z 209 030 662 - zmienność użycia
 --        S01-S03 przesuwa przychód między miesiącami, a w skali roku zmienia go o +5 521 NOK, 0,003 %. Cena z cennika się nie zmieniła.)
 SELECT 'REG_A' AS test, ROUND(SUM(amount_excluding_vat_currency), 0) AS przychod
 FROM sales
 WHERE invoice_date <= DATE '2026-09-30'
-HAVING ABS(SUM(amount_excluding_vat_currency) - 209036183) > 1;
+HAVING ABS(SUM(amount_excluding_vat_currency) - 209140267) > 1;
 
 -- REG_C: brutto płac (typy 100 Fast lønn + 260 Feriepenger) do 2026-09-30 = 85 780 527 NOK. (Runda 4, krok 3: przepięte z 81 422 455,
 --        +5,3 %: pięciu nowych pracowników 2024-26 i indywidualne podwyżki 1-5 % o średniej 3 % zamiast stałych 3 %.)
@@ -536,7 +536,7 @@ FROM pay
 WHERE date <= DATE '2026-09-30'
 HAVING ABS(SUM(gross_amount) - 85780527) > 1;
 
--- REG_B: przychód do 2026-10-30 = 213 048 512,23 NOK (runda 4, krok 3; przedtem 213 117 314,34, różnica -68 802 NOK = zmienność użycia
+-- REG_B: przychód do 2026-10-30 = 213 082 088,15 NOK (runda 5b: przepięte z 213 048 512,23; runda 4, krok 3; przedtem 213 117 314,34, różnica -68 802 NOK = zmienność użycia
 --        S01-S03 w niepełnym roku 2026, bo czynniki są zerowe dopiero w skali całego roku). Pierwotny skład (przed rundą 4):
 --   211 624 546,65  przychód w produkcji przed poprawkami (ten sam co 211 624 547 po zaokrągleniu)
 --   +  1 359 615,08 13 faktur subskrypcyjnych z weekendowym invoice_day (3,4,10,11,17,18,24.10), gubionych przez przebieg dzienny
@@ -545,7 +545,7 @@ HAVING ABS(SUM(gross_amount) - 85780527) > 1;
 SELECT 'REG_B' AS test, ROUND(SUM(amount_excluding_vat_currency), 2) AS przychod
 FROM sales
 WHERE invoice_date <= DATE '2026-10-30'
-HAVING ABS(SUM(amount_excluding_vat_currency) - 213048512.23) > 1;
+HAVING ABS(SUM(amount_excluding_vat_currency) - 213082088.15) > 1;
 
 -- T36 (runda 4, krok 6): wymiary dzial / projekt. PASS = 0 wierszy.
 --     (a) kazda linia wyniku operacyjnego (konta 3000-7999) ma dzial;
